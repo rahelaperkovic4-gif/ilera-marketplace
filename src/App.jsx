@@ -123,6 +123,7 @@ export default function App() {
   const [newMessage, setNewMessage] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
   const [uploadingChatImg, setUploadingChatImg] = useState(false);
+  const [pendingChatImage, setPendingChatImage] = useState(null);
   const messageInputRef = useRef(null);
   const chatImageInputRef = useRef(null);
 
@@ -195,6 +196,14 @@ export default function App() {
   useEffect(() => {
     setModalImageIndex(0);
   }, [selectedProduct]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingChatImage?.previewUrl) {
+        URL.revokeObjectURL(pendingChatImage.previewUrl);
+      }
+    };
+  }, [pendingChatImage]);
 
   useEffect(() => {
     const trimmed = searchQuery.trim().replace(/^@+/, '');
@@ -692,40 +701,68 @@ export default function App() {
     return true;
   }
 
-  async function handleSendMessage(e) {
-    e.preventDefault();
-    if (!newMessage.trim() || !activeChat || !session) return;
-    setSendingMsg(true);
-    const ok = await persistMessage(newMessage);
-    if (ok) setNewMessage('');
-    setSendingMsg(false);
-  }
-
-  async function handleSendChatImage(e) {
+  function handleSelectChatImage(e) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !activeChat || !session) return;
+    if (!file) return;
+    if (pendingChatImage?.previewUrl) {
+      URL.revokeObjectURL(pendingChatImage.previewUrl);
+    }
+    setPendingChatImage({
+      file,
+      previewUrl: URL.createObjectURL(file)
+    });
+    setTimeout(() => {
+      messageInputRef.current?.focus();
+    }, 20);
+  }
 
-    setUploadingChatImg(true);
+  function clearPendingChatImage() {
+    if (pendingChatImage?.previewUrl) {
+      URL.revokeObjectURL(pendingChatImage.previewUrl);
+    }
+    setPendingChatImage(null);
+  }
+
+  async function handleSendMessage(e) {
+    e.preventDefault();
+    if ((!newMessage.trim() && !pendingChatImage) || !activeChat || !session) return;
+
+    setSendingMsg(true);
     try {
-      const fileExt = file.name.split('.').pop();
-      const fileName = `chat-${session.user.id}-${Date.now()}.${fileExt}`;
+      if (pendingChatImage) {
+        setUploadingChatImg(true);
+        const file = pendingChatImage.file;
+        const fileExt = file.name.split('.').pop();
+        const fileName = `chat-${session.user.id}-${Date.now()}.${fileExt}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from('products')
-        .upload(fileName, file);
+        const { error: uploadError } = await supabase.storage
+          .from('products')
+          .upload(fileName, file);
 
-      if (uploadError) throw uploadError;
+        if (uploadError) throw uploadError;
 
-      const { data: { publicUrl } } = supabase.storage
-        .from('products')
-        .getPublicUrl(fileName);
+        const { data: { publicUrl } } = supabase.storage
+          .from('products')
+          .getPublicUrl(fileName);
 
-      await persistMessage(`${CHAT_IMAGE_PREFIX}${publicUrl}`);
+        const imgOk = await persistMessage(`${CHAT_IMAGE_PREFIX}${publicUrl}`);
+        if (imgOk) {
+          clearPendingChatImage();
+        }
+      }
+
+      if (newMessage.trim()) {
+        const txtOk = await persistMessage(newMessage);
+        if (txtOk) {
+          setNewMessage('');
+        }
+      }
     } catch (err) {
-      alert('Greška pri slanju fotografije: ' + err.message);
+      alert('Greška pri slanju poruke: ' + err.message);
     } finally {
       setUploadingChatImg(false);
+      setSendingMsg(false);
     }
   }
 
@@ -1499,7 +1536,7 @@ export default function App() {
                   <div className="flex-1 p-5 overflow-y-auto space-y-3 max-h-[340px]">
                     {activeThreadMessages.length === 0 ? (
                       <div className="text-center text-xs text-[#78716C] py-10">
-                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong>, pošalji fotografiju ili odaberi brzi upit ispod.
+                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong>, priloži fotografiju ili odaberi brzi upit ispod.
                       </div>
                     ) : (
                       activeThreadMessages.map((msg) => {
@@ -1540,6 +1577,29 @@ export default function App() {
                     )}
                   </div>
 
+                  {pendingChatImage && (
+                    <div className="px-4 py-2.5 bg-white border-t border-[#EFECE6] flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={pendingChatImage.previewUrl}
+                          alt="Odabrana fotografija"
+                          className="w-12 h-12 rounded-xl object-cover border border-[#E7E2DA]"
+                        />
+                        <span className="text-xs text-[#57534E] truncate">
+                          Fotografija odabrana — klikni <strong>Pošalji</strong> za slanje.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={clearPendingChatImage}
+                        className="p-1.5 rounded-full hover:bg-[#F5F2EB] text-[#78716C]"
+                        title="Ukloni fotografiju"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
                   <div className="px-4 pt-2.5 bg-white border-t border-[#EFECE6] flex flex-wrap gap-1.5">
                     {QUICK_REPLIES.map((reply) => (
                       <button
@@ -1558,7 +1618,7 @@ export default function App() {
                       ref={chatImageInputRef}
                       type="file"
                       accept="image/*"
-                      onChange={handleSendChatImage}
+                      onChange={handleSelectChatImage}
                       className="hidden"
                     />
                     <button
@@ -1566,7 +1626,7 @@ export default function App() {
                       disabled={uploadingChatImg || sendingMsg}
                       onClick={() => chatImageInputRef.current?.click()}
                       className="p-2.5 rounded-full border border-[#E7E2DA] bg-[#FAF8F5] text-[#57534E] hover:border-[#1C1917] hover:text-[#1C1917] transition disabled:opacity-50"
-                      title="Pošalji fotografiju"
+                      title="Odaberi fotografiju"
                     >
                       <ImageIcon className="w-4 h-4" />
                     </button>
