@@ -5,7 +5,7 @@ import {
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
   MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users,
   SlidersHorizontal, ArrowLeft, ChevronLeft, ChevronRight,
-  Image as ImageIcon, Tag
+  Image as ImageIcon, Tag, Home
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -29,6 +29,65 @@ const QUICK_REPLIES = [
 const CHAT_IMAGE_PREFIX = '[SLIKA]';
 const CHAT_OFFER_PREFIX = '[PONUDA]';
 const LOCAL_FAVORITES_KEY = 'ilera_favorites_v1';
+
+async function compressImageFile(file, { maxDimension = 1400, quality = 0.82 } = {}) {
+  if (!file || !file.type?.startsWith('image/')) return file;
+  if (file.type === 'image/gif' || file.type === 'image/svg+xml') return file;
+
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      let { width, height } = img;
+
+      if (width > maxDimension || height > maxDimension) {
+        if (width >= height) {
+          height = Math.round((height * maxDimension) / width);
+          width = maxDimension;
+        } else {
+          width = Math.round((width * maxDimension) / height);
+          height = maxDimension;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size >= file.size) {
+            resolve(file);
+            return;
+          }
+          const baseName = file.name.replace(/\.[^/.]+$/, '');
+          const compressedFile = new File([blob], `${baseName}.jpg`, {
+            type: 'image/jpeg',
+            lastModified: Date.now()
+          });
+          resolve(compressedFile);
+        },
+        'image/jpeg',
+        quality
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+
+    img.src = objectUrl;
+  });
+}
 
 function readLocalFavorites() {
   try {
@@ -461,12 +520,13 @@ export default function App() {
     onlyFavorites;
 
   async function uploadAvatarFile(userId, file) {
-    const fileExt = file.name.split('.').pop();
+    const processed = await compressImageFile(file, { maxDimension: 600, quality: 0.84 });
+    const fileExt = processed.name.split('.').pop();
     const fileName = `${userId}-${Date.now()}.${fileExt}`;
 
     const { error: uploadError } = await supabase.storage
       .from('avatars')
-      .upload(fileName, file, { upsert: true });
+      .upload(fileName, processed, { upsert: true });
 
     if (uploadError) throw uploadError;
 
@@ -679,13 +739,16 @@ export default function App() {
       const uploadedUrls = [];
 
       for (let i = 0; i < imageFiles.length; i++) {
-        const file = imageFiles[i];
-        const fileExt = file.name.split('.').pop();
+        const processedFile = await compressImageFile(imageFiles[i], {
+          maxDimension: 1400,
+          quality: 0.82
+        });
+        const fileExt = processedFile.name.split('.').pop();
         const fileName = `${session.user.id}-${Date.now()}-${i}.${fileExt}`;
 
         const { error: uploadError } = await supabase.storage
           .from('products')
-          .upload(fileName, file);
+          .upload(fileName, processedFile);
 
         if (uploadError) throw uploadError;
 
@@ -887,13 +950,16 @@ export default function App() {
     try {
       if (pendingChatImage) {
         setUploadingChatImg(true);
-        const file = pendingChatImage.file;
-        const fileExt = file.name.split('.').pop();
+        const processedFile = await compressImageFile(pendingChatImage.file, {
+          maxDimension: 1200,
+          quality: 0.82
+        });
+        const fileExt = processedFile.name.split('.').pop();
         const fileName = `chat-${session.user.id}-${Date.now()}.${fileExt}`;
 
         const { error: uploadError } = await supabase.storage
           .from('products')
-          .upload(fileName, file);
+          .upload(fileName, processedFile);
 
         if (uploadError) throw uploadError;
 
@@ -1047,7 +1113,7 @@ export default function App() {
   const currentModalImage = modalImages[modalImageIndex] || selectedProduct?.image_url;
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-[#1C1917] font-sans">
+    <div className="min-h-screen bg-[#FAF8F5] text-[#1C1917] font-sans pb-20 md:pb-0">
       {/* HEADER */}
       <header className="sticky top-0 z-40 bg-[#FAF8F5]/95 backdrop-blur border-b border-[#E7E2DA]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
@@ -1954,7 +2020,7 @@ export default function App() {
                     <>
                       <Camera className="w-8 h-8 text-[#78716C] mb-2" />
                       <span className="text-sm font-medium">Klikni za odabir fotografija (1–3 slike)</span>
-                      <span className="text-xs text-[#78716C] mt-1">JPG, PNG ili WEBP</span>
+                      <span className="text-xs text-[#78716C] mt-1">JPG, PNG ili WEBP (automatski se optimiziraju)</span>
                     </>
                   )}
                   <input type="file" accept="image/*" multiple onChange={handleImagesChange} className="hidden" />
@@ -2063,7 +2129,7 @@ export default function App() {
                 disabled={uploading}
                 className="w-full bg-[#1C1917] text-white py-3.5 rounded-full text-sm font-medium hover:bg-[#332E2A] transition disabled:opacity-50"
               >
-                {uploading ? 'Objavljivanje...' : 'Objavi oglas na ILERA'}
+                {uploading ? 'Optimiziranje i objavljivanje...' : 'Objavi oglas na ILERA'}
               </button>
             </form>
           </div>
@@ -2599,6 +2665,74 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* MOBILE BOTTOM NAVIGATION */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#FAF8F5]/95 backdrop-blur border-t border-[#E7E2DA]">
+        <div className="grid grid-cols-4 h-16 items-center">
+          <button
+            type="button"
+            onClick={() => {
+              setViewedUser(null);
+              setView('home');
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition ${
+              view === 'home' && !onlyFavorites ? 'text-[#1C1917]' : 'text-[#78716C]'
+            }`}
+          >
+            <Home className="w-4 h-4" />
+            <span>Početna</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => (session ? setView('sell') : openAuthView('login'))}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition ${
+              view === 'sell' ? 'text-[#1C1917]' : 'text-[#78716C]'
+            }`}
+          >
+            <Plus className="w-4 h-4" />
+            <span>Prodaj</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!session) return openAuthView('login');
+              fetchMessages(session.user.id);
+              setView('messages');
+            }}
+            className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition ${
+              view === 'messages' ? 'text-[#1C1917]' : 'text-[#78716C]'
+            }`}
+          >
+            <div className="relative">
+              <MessageCircle className="w-4 h-4" />
+              {session && receivedMessagesCount > 0 && (
+                <span className=" -top-1.5 -right-2.5 absolute min-w-[16px] h-[16px] px-1 rounded-full bg-[#8C6832] text-white text-[9px] font-semibold flex items-center justify-center">
+                  {receivedMessagesCount > 99 ? '99+' : receivedMessagesCount}
+                </span>
+              )}
+            </div>
+            <span>Poruke</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!session) return openAuthView('login');
+              setEditingProfile(false);
+              setProfileMsg('');
+              setView('profile');
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition ${
+              view === 'profile' ? 'text-[#1C1917]' : 'text-[#78716C]'
+            }`}
+          >
+            <User className="w-4 h-4" />
+            <span>Profil</span>
+          </button>
+        </div>
+      </nav>
 
       {/* PRODUCT MODAL */}
       {selectedProduct && (
