@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import {
-  Search, Plus, Heart, User, LogOut, Camera, MapPin, Tag,
-  CheckCircle2, Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight, Filter
+  Search, Plus, Heart, User, LogOut, Camera, MapPin,
+  Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
+  MessageCircle, Send, Trash2
 } from 'lucide-react';
 
-// OVDJE ZALIJEPI SVOJA DVA PODATKA IZ BILJEŠKI (između navodnika):
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_Zt4WafiwUOcPTl5LV99XXA_icP2Mdy0';
+const SUPABASE_ANON_KEY = 'sb_publishable_Zt4WafiwUOcPT15LV99XXA_icP2Mdy0';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -21,11 +21,17 @@ export default function App() {
   const [loading, setLoading] = useState(true);
 
   // Navigacija i filteri
-  const [view, setView] = useState('home'); // 'home' | 'sell' | 'auth' | 'profile'
+  const [view, setView] = useState('home'); // 'home' | 'sell' | 'auth' | 'profile' | 'messages'
   const [selectedCategory, setSelectedCategory] = useState('Sve');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [favorites, setFavorites] = useState([]);
+
+  // Poruke (Chat)
+  const [messages, setMessages] = useState([]);
+  const [activeChat, setActiveChat] = useState(null); // { product, otherUserId, otherUserName }
+  const [newMessage, setNewMessage] = useState('');
+  const [sendingMsg, setSendingMsg] = useState(false);
 
   // Auth forma
   const [isSignUp, setIsSignUp] = useState(false);
@@ -52,13 +58,21 @@ export default function App() {
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
-      if (session) fetchProfile(session.user.id);
+      if (session) {
+        fetchProfile(session.user.id);
+        fetchMessages(session.user.id);
+      }
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
-      if (session) fetchProfile(session.user.id);
-      else setProfile(null);
+      if (session) {
+        fetchProfile(session.user.id);
+        fetchMessages(session.user.id);
+      } else {
+        setProfile(null);
+        setMessages([]);
+      }
     });
 
     fetchProducts();
@@ -77,11 +91,26 @@ export default function App() {
     setLoading(true);
     const { data, error } = await supabase
       .from('products')
-      .select('*, profiles(full_name, city, phone)')
+      .select('*, profiles(full_name, city)')
       .order('created_at', { ascending: false });
 
     if (!error && data) setProducts(data);
     setLoading(false);
+  }
+
+  async function fetchMessages(userId) {
+    const { data, error } = await supabase
+      .from('messages')
+      .select(`
+        *,
+        products(id, title, price, image_url),
+        sender:profiles!messages_sender_id_fkey(id, full_name),
+        receiver:profiles!messages_receiver_id_fkey(id, full_name)
+      `)
+      .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
+      .order('created_at', { ascending: true });
+
+    if (!error && data) setMessages(data);
   }
 
   async function handleAuth(e) {
@@ -176,6 +205,52 @@ export default function App() {
     }
   }
 
+  async function handleDeleteProduct(productId) {
+    if (!window.confirm('Jesi li sigurna da želiš obrisati ovaj oglas?')) return;
+    await supabase.from('products').delete().eq('id', productId);
+    await fetchProducts();
+  }
+
+  function startChatWithSeller(product) {
+    if (!session) {
+      setSelectedProduct(null);
+      return setView('auth');
+    }
+    if (product.seller_id === session.user.id) {
+      alert('Ovo je tvoj vlastiti oglas!');
+      return;
+    }
+    setActiveChat({
+      product,
+      otherUserId: product.seller_id,
+      otherUserName: product.profiles?.full_name || 'ILERA član'
+    });
+    setSelectedProduct(null);
+    setView('messages');
+    fetchMessages(session.user.id);
+  }
+
+  async function handleSendMessage(e) {
+    e.preventDefault();
+    if (!newMessage.trim() || !activeChat || !session) return;
+    setSendingMsg(true);
+
+    const { error } = await supabase.from('messages').insert({
+      product_id: activeChat.product.id,
+      sender_id: session.user.id,
+      receiver_id: activeChat.otherUserId,
+      content: newMessage.trim()
+    });
+
+    if (!error) {
+      setNewMessage('');
+      await fetchMessages(session.user.id);
+    } else {
+      alert('Greška pri slanju poruke: ' + error.message);
+    }
+    setSendingMsg(false);
+  }
+
   function toggleFavorite(id) {
     setFavorites(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]);
   }
@@ -189,13 +264,40 @@ export default function App() {
     return matchesCat && matchesSearch;
   });
 
+  // Grupiranje razgovora po oglasu i sugovorniku
+  const conversations = [];
+  if (session) {
+    const map = new Map();
+    messages.forEach(msg => {
+      const otherUser = msg.sender_id === session.user.id ? msg.receiver : msg.sender;
+      if (!otherUser || !msg.products) return;
+      const key = `${msg.product_id}_${otherUser.id}`;
+      map.set(key, {
+        key,
+        product: msg.products,
+        otherUserId: otherUser.id,
+        otherUserName: otherUser.full_name || 'ILERA član',
+        lastMessage: msg.content,
+        lastTime: msg.created_at
+      });
+    });
+    conversations.push(...Array.from(map.values()).reverse());
+  }
+
+  const activeThreadMessages = activeChat
+    ? messages.filter(
+        m =>
+          m.product_id === activeChat.product.id &&
+          (m.sender_id === activeChat.otherUserId || m.receiver_id === activeChat.otherUserId)
+      )
+    : [];
+
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-[#1C1917] font-sans">
       {/* HEADER */}
       <header className="sticky top-0 z-40 bg-[#FAF8F5]/95 backdrop-blur border-b border-[#E7E2DA]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
-          {/* LOGO */}
-          <button onClick={() => setView('home')} className="flex flex-col items-start text-left group">
+          <button onClick={() => setView('home')} className="flex flex-col items-start text-left">
             <span className="text-2xl sm:text-3xl font-serif tracking-[0.22em] font-semibold text-[#1C1917]">
               ILERA
             </span>
@@ -204,7 +306,6 @@ export default function App() {
             </span>
           </button>
 
-          {/* SEARCH BAR */}
           <div className="hidden md:flex flex-1 max-w-md relative">
             <Search className="w-4 h-4 text-[#78716C] absolute left-4 top-1/2 -translate-y-1/2" />
             <input
@@ -216,7 +317,6 @@ export default function App() {
             />
           </div>
 
-          {/* ACTIONS */}
           <div className="flex items-center gap-2 sm:gap-3">
             <button
               onClick={() => (session ? setView('sell') : setView('auth'))}
@@ -229,8 +329,23 @@ export default function App() {
             {session ? (
               <div className="flex items-center gap-2">
                 <button
+                  onClick={() => { fetchMessages(session.user.id); setView('messages'); }}
+                  className={`p-2.5 rounded-full border transition relative ${
+                    view === 'messages'
+                      ? 'bg-[#1C1917] text-white border-[#1C1917]'
+                      : 'bg-white border-[#E7E2DA] hover:border-[#1C1917]'
+                  }`}
+                  title="Poruke"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                </button>
+                <button
                   onClick={() => setView('profile')}
-                  className="p-2.5 rounded-full bg-white border border-[#E7E2DA] hover:border-[#1C1917] transition"
+                  className={`p-2.5 rounded-full border transition ${
+                    view === 'profile'
+                      ? 'bg-[#1C1917] text-white border-[#1C1917]'
+                      : 'bg-white border-[#E7E2DA] hover:border-[#1C1917]'
+                  }`}
                   title="Moj profil"
                 >
                   <User className="w-4 h-4" />
@@ -276,7 +391,7 @@ export default function App() {
                 key={cat}
                 onClick={() => { setSelectedCategory(cat); setView('home'); }}
                 className={`px-4 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${
-                  selectedCategory === cat
+                  selectedCategory === cat && view === 'home'
                     ? 'bg-[#1C1917] text-white'
                     : 'text-[#57534E] hover:bg-[#EFECE6]'
                 }`}
@@ -303,28 +418,26 @@ export default function App() {
                   Daj svojoj odjeći novi život. Zaradi bez provizije.
                 </h1>
                 <p className="text-sm sm:text-base text-[#57534E] mb-6">
-                  Objavi artikle iz svog ormara u manje od 60 sekundi i poveži se direktno s kupcima diljem Bosne i Hercegovine.
+                  Objavi artikle iz svog ormara u manje od 60 sekundi i dogovori prodaju sigurno putem poruka na stranici — bez dijeljenja broja mobitela.
                 </p>
-                <div className="flex flex-wrap gap-3">
-                  <button
-                    onClick={() => (session ? setView('sell') : setView('auth'))}
-                    className="inline-flex items-center gap-2 bg-[#1C1917] text-white px-6 py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
-                  >
-                    <span>Objavi prvi oglas</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
+                <button
+                  onClick={() => (session ? setView('sell') : setView('auth'))}
+                  className="inline-flex items-center gap-2 bg-[#1C1917] text-white px-6 py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
+                >
+                  <span>Objavi prvi oglas</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
               </div>
               <div className="grid grid-cols-2 gap-3 w-full md:w-auto text-xs">
                 <div className="bg-white/90 p-4 rounded-2xl border border-[#E7E2DA]">
                   <ShieldCheck className="w-5 h-5 text-[#8C6D46] mb-2" />
-                  <p className="font-semibold text-[#1C1917]">0% provizije</p>
-                  <p className="text-[#78716C] mt-0.5">Sav iznos od prodaje ostaje tebi.</p>
+                  <p className="font-semibold text-[#1C1917]">100% privatnost</p>
+                  <p className="text-[#78716C] mt-0.5">Dopisivanje unutar stranice bez otkrivanja broja.</p>
                 </div>
                 <div className="bg-white/90 p-4 rounded-2xl border border-[#E7E2DA]">
                   <ShoppingBag className="w-5 h-5 text-[#8C6D46] mb-2" />
-                  <p className="font-semibold text-[#1C1917]">Brza objava</p>
-                  <p className="text-[#78716C] mt-0.5">Uslikaj, opiši i prodaj u par klikova.</p>
+                  <p className="font-semibold text-[#1C1917]">0% provizije</p>
+                  <p className="text-[#78716C] mt-0.5">Sav iznos od prodaje ostaje tebi.</p>
                 </div>
               </div>
             </div>
@@ -399,6 +512,123 @@ export default function App() {
           </>
         )}
 
+        {/* MESSAGES VIEW */}
+        {view === 'messages' && session && (
+          <div className="max-w-5xl mx-auto bg-white rounded-3xl border border-[#E7E2DA] overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[520px]">
+            {/* Lista razgovora */}
+            <div className="border-r border-[#EFECE6] flex flex-col">
+              <div className="p-5 border-b border-[#EFECE6] flex items-center justify-between">
+                <h2 className="text-lg font-serif font-medium">Poruke</h2>
+                <button onClick={() => fetchMessages(session.user.id)} className="text-xs text-[#78716C] underline">
+                  Osvježi
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto divide-y divide-[#F5F2EB]">
+                {conversations.length === 0 && !activeChat ? (
+                  <div className="p-6 text-center text-xs text-[#78716C]">
+                    Još nemaš poruka. Klikni na bilo koji oglas i pošalji upit prodavaču!
+                  </div>
+                ) : (
+                  conversations.map((conv) => (
+                    <button
+                      key={conv.key}
+                      onClick={() => setActiveChat(conv)}
+                      className={`w-full p-4 text-left flex items-center gap-3 hover:bg-[#FAF8F5] transition ${
+                        activeChat?.product.id === conv.product.id && activeChat?.otherUserId === conv.otherUserId
+                          ? 'bg-[#EFE9E0]/60'
+                          : ''
+                      }`}
+                    >
+                      <img
+                        src={conv.product.image_url}
+                        alt={conv.product.title}
+                        className="w-12 h-14 rounded-lg object-cover bg-[#F5F2EB] shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-[#1C1917] truncate">{conv.otherUserName}</p>
+                        <p className="text-xs text-[#8C6D46] truncate">{conv.product.title} • {conv.product.price} KM</p>
+                        <p className="text-xs text-[#78716C] truncate mt-0.5">{conv.lastMessage}</p>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Aktivni chat */}
+            <div className="md:col-span-2 flex flex-col bg-[#FAF8F5]/50">
+              {activeChat ? (
+                <>
+                  <div className="p-4 bg-white border-b border-[#EFECE6] flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={activeChat.product.image_url}
+                        alt={activeChat.product.title}
+                        className="w-11 h-12 rounded-lg object-cover"
+                      />
+                      <div>
+                        <p className="text-sm font-semibold">{activeChat.otherUserName}</p>
+                        <p className="text-xs text-[#78716C]">
+                          Artikal: <strong>{activeChat.product.title}</strong> ({activeChat.product.price} KM)
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 p-5 overflow-y-auto space-y-3 max-h-[360px]">
+                    {activeThreadMessages.length === 0 ? (
+                      <div className="text-center text-xs text-[#78716C] py-10">
+                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong> (npr. je li artikal dostupan i kako šaljete).
+                      </div>
+                    ) : (
+                      activeThreadMessages.map((msg) => {
+                        const isMine = msg.sender_id === session.user.id;
+                        return (
+                          <div key={msg.id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
+                            <div
+                              className={`max-w-[75%] px-4 py-2.5 rounded-2xl text-sm ${
+                                isMine
+                                  ? 'bg-[#1C1917] text-white rounded-br-sm'
+                                  : 'bg-white border border-[#E7E2DA] text-[#1C1917] rounded-bl-sm'
+                              }`}
+                            >
+                              {msg.content}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <form onSubmit={handleSendMessage} className="p-4 bg-white border-t border-[#EFECE6] flex gap-2">
+                    <input
+                      type="text"
+                      value={newMessage}
+                      onChange={(e) => setNewMessage(e.target.value)}
+                      placeholder="Napiši poruku..."
+                      className="flex-1 px-4 py-2.5 rounded-full border border-[#E7E2DA] text-sm focus:outline-none focus:border-[#1C1917]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sendingMsg}
+                      className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium hover:bg-[#332E2A] transition flex items-center gap-1.5"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>Pošalji</span>
+                    </button>
+                  </form>
+                </>
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-[#78716C]">
+                  <MessageCircle className="w-10 h-10 mb-2 text-[#A8A29E]" />
+                  <p className="text-sm font-medium text-[#1C1917]">Odaberi razgovor s lijeve strane</p>
+                  <p className="text-xs mt-1">Sva komunikacija ostaje sigurna unutar ILERA platforme.</p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* SELL FORM */}
         {view === 'sell' && (
           <div className="max-w-2xl mx-auto bg-white p-6 sm:p-8 rounded-3xl border border-[#E7E2DA]">
@@ -410,7 +640,6 @@ export default function App() {
             </div>
 
             <form onSubmit={handleCreateProduct} className="space-y-5">
-              {/* IMAGE UPLOAD */}
               <div>
                 <label className="block text-xs font-medium uppercase tracking-wider text-[#57534E] mb-2">
                   Fotografija artikla *
@@ -628,8 +857,15 @@ export default function App() {
             <h3 className="text-lg font-serif font-medium mb-4">Moji objavljeni oglasi</h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
               {products.filter(p => p.seller_id === session.user.id).map(item => (
-                <div key={item.id} className="bg-white rounded-2xl overflow-hidden border border-[#E7E2DA]">
+                <div key={item.id} className="bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] relative group">
                   <img src={item.image_url} alt={item.title} className="w-full aspect-[3/4] object-cover" />
+                  <button
+                    onClick={() => handleDeleteProduct(item.id)}
+                    className="absolute top-2.5 right-2.5 p-2 rounded-full bg-white/90 text-red-600 hover:bg-red-50 transition shadow-sm"
+                    title="Obriši oglas"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                   <div className="p-3">
                     <p className="font-bold text-sm">{item.price} KM</p>
                     <p className="text-xs text-[#57534E] truncate">{item.title}</p>
@@ -678,10 +914,11 @@ export default function App() {
                   Prodavač: <strong className="text-[#1C1917]">{selectedProduct.profiles?.full_name || 'ILERA član'}</strong> ({selectedProduct.city})
                 </p>
                 <button
-                  onClick={() => alert(`Kontaktiraj prodavača (${selectedProduct.profiles?.full_name || 'ILERA član'}) za dogovor oko slanja brzom poštom!`)}
-                  className="w-full bg-[#1C1917] text-white py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
+                  onClick={() => startChatWithSeller(selectedProduct)}
+                  className="w-full bg-[#1C1917] text-white py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition flex items-center justify-center gap-2"
                 >
-                  Kupi / Pošalji upit
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Pošalji upit prodavaču</span>
                 </button>
               </div>
             </div>
