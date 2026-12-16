@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_Zt4WafiwUOcPT15LV99XXA_icP2Mdy0';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind6dnpxdm9ua29taXp3aml2aGZiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczNzIzMzksImV4cCI6MjExMjk0ODMzOX0.o_Mg4Z9Dm1eNqWjC5ljwW221zbP6oayDV1Zspv_UlFs';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
