@@ -3,7 +3,9 @@ import { createClient } from '@supabase/supabase-js';
 import {
   Search, Plus, Heart, User, LogOut, Camera, MapPin,
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
-  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users, SlidersHorizontal, ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon
+  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users,
+  SlidersHorizontal, ArrowLeft, ChevronLeft, ChevronRight,
+  Image as ImageIcon, Tag
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -14,12 +16,18 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const CATEGORIES = ['Sve', 'Žene', 'Muškarci', 'Djeca', 'Obuća', 'Torbe i dodaci', 'Dom i ostalo'];
 const CONDITIONS = ['Novo s etiketom', 'Novo bez etikete', 'Vrlo dobro', 'Dobro'];
 const ITEM_STATUSES = ['Dostupno', 'Rezervirano', 'Prodano'];
+const SORT_OPTIONS = [
+  { value: 'newest', label: 'Najnovije' },
+  { value: 'price_asc', label: 'Cijena: niža → viša' },
+  { value: 'price_desc', label: 'Cijena: viša → niža' }
+];
 const QUICK_REPLIES = [
   'Je li još dostupno?',
   'Može li niža cijena?',
   'Koje su mjere artikla?'
 ];
 const CHAT_IMAGE_PREFIX = '[SLIKA]';
+const CHAT_OFFER_PREFIX = '[PONUDA]';
 
 function isImageMessage(content) {
   return typeof content === 'string' && content.startsWith(CHAT_IMAGE_PREFIX);
@@ -30,8 +38,17 @@ function getImageMessageUrl(content) {
   return content.slice(CHAT_IMAGE_PREFIX.length).trim();
 }
 
+function getOfferAmount(content) {
+  if (typeof content !== 'string' || !content.startsWith(CHAT_OFFER_PREFIX)) return null;
+  const raw = content.slice(CHAT_OFFER_PREFIX.length).trim();
+  const num = parseFloat(raw);
+  return Number.isNaN(num) || num <= 0 ? null : num;
+}
+
 function formatPreviewMessage(content) {
   if (isImageMessage(content)) return '📷 Fotografija';
+  const offer = getOfferAmount(content);
+  if (offer !== null) return `🏷️ Ponuda: ${offer} KM`;
   return content;
 }
 
@@ -114,6 +131,8 @@ export default function App() {
   const [conditionFilter, setConditionFilter] = useState('Sve');
   const [cityFilter, setCityFilter] = useState('');
   const [maxPriceFilter, setMaxPriceFilter] = useState('');
+  const [sortBy, setSortBy] = useState('newest');
+  const [hideSold, setHideSold] = useState(false);
 
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [favorites, setFavorites] = useState([]);
@@ -124,6 +143,8 @@ export default function App() {
   const [sendingMsg, setSendingMsg] = useState(false);
   const [uploadingChatImg, setUploadingChatImg] = useState(false);
   const [pendingChatImage, setPendingChatImage] = useState(null);
+  const [showOfferBox, setShowOfferBox] = useState(false);
+  const [offerPrice, setOfferPrice] = useState('');
   const messageInputRef = useRef(null);
   const chatImageInputRef = useRef(null);
 
@@ -148,6 +169,17 @@ export default function App() {
   const [editAvatarPreview, setEditAvatarPreview] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState('');
+
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [editProdTitle, setEditProdTitle] = useState('');
+  const [editProdPrice, setEditProdPrice] = useState('');
+  const [editProdCategory, setEditProdCategory] = useState('Žene');
+  const [editProdSize, setEditProdSize] = useState('');
+  const [editProdBrand, setEditProdBrand] = useState('');
+  const [editProdCondition, setEditProdCondition] = useState('Vrlo dobro');
+  const [editProdCity, setEditProdCity] = useState('');
+  const [editProdDescription, setEditProdDescription] = useState('');
+  const [savingProductEdit, setSavingProductEdit] = useState(false);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -204,6 +236,12 @@ export default function App() {
       }
     };
   }, [pendingChatImage]);
+
+  useEffect(() => {
+    return () => {
+      imagePreviews.forEach(src => URL.revokeObjectURL(src));
+    };
+  }, [imagePreviews]);
 
   useEffect(() => {
     const trimmed = searchQuery.trim().replace(/^@+/, '');
@@ -294,6 +332,8 @@ export default function App() {
     setConditionFilter('Sve');
     setCityFilter('');
     setMaxPriceFilter('');
+    setSortBy('newest');
+    setHideSold(false);
     setSelectedCategory('Sve');
     setOnlyFavorites(false);
     setSearchQuery('');
@@ -322,11 +362,57 @@ export default function App() {
     setProductStatuses(prev => ({ ...prev, [productId]: status }));
   }
 
+  function startEditingProduct(item) {
+    setEditingProduct(item);
+    setEditProdTitle(item.title || '');
+    setEditProdPrice(item.price != null ? String(item.price) : '');
+    setEditProdCategory(item.category || 'Žene');
+    setEditProdSize(item.size || '');
+    setEditProdBrand(item.brand || '');
+    setEditProdCondition(item.condition || 'Vrlo dobro');
+    setEditProdCity(item.city || '');
+    setEditProdDescription(item.description || '');
+  }
+
+  async function handleUpdateProduct(e) {
+    e.preventDefault();
+    if (!editingProduct || !session) return;
+    setSavingProductEdit(true);
+
+    try {
+      const { error } = await supabase
+        .from('products')
+        .update({
+          title: editProdTitle.trim(),
+          price: parseFloat(editProdPrice),
+          category: editProdCategory,
+          size: editProdSize.trim(),
+          brand: editProdBrand.trim(),
+          condition: editProdCondition,
+          city: editProdCity.trim() || 'BiH',
+          description: editProdDescription.trim()
+        })
+        .eq('id', editingProduct.id)
+        .eq('seller_id', session.user.id);
+
+      if (error) throw error;
+
+      setEditingProduct(null);
+      await fetchProducts();
+    } catch (err) {
+      alert('Greška pri uređivanju oglasa: ' + err.message);
+    } finally {
+      setSavingProductEdit(false);
+    }
+  }
+
   const hasActiveFilters =
     sizeFilter.trim() !== '' ||
     conditionFilter !== 'Sve' ||
     cityFilter.trim() !== '' ||
     maxPriceFilter.trim() !== '' ||
+    sortBy !== 'newest' ||
+    hideSold ||
     onlyFavorites;
 
   async function uploadAvatarFile(userId, file) {
@@ -529,6 +615,7 @@ export default function App() {
   function handleImagesChange(e) {
     const files = Array.from(e.target.files || []).slice(0, 3);
     if (files.length > 0) {
+      imagePreviews.forEach(src => URL.revokeObjectURL(src));
       setImageFiles(files);
       setImagePreviews(files.map(f => URL.createObjectURL(f)));
     }
@@ -590,6 +677,7 @@ export default function App() {
         }));
       }
 
+      imagePreviews.forEach(src => URL.revokeObjectURL(src));
       setTitle('');
       setDescription('');
       setPrice('');
@@ -639,6 +727,8 @@ export default function App() {
         : targetUser.full_name || 'ILERA član',
       otherUserAvatar: targetUser.avatar_url || null
     });
+    setShowOfferBox(false);
+    setOfferPrice(fallbackProduct.price ? String(fallbackProduct.price) : '');
     setSelectedProduct(null);
     setView('messages');
     fetchMessages(session.user.id);
@@ -699,6 +789,21 @@ export default function App() {
     }
     await fetchMessages(session.user.id);
     return true;
+  }
+
+  async function handleSendOffer(e) {
+    e.preventDefault();
+    const parsed = parseFloat(offerPrice);
+    if (!activeChat || !session || Number.isNaN(parsed) || parsed <= 0) {
+      alert('Unesi ispravan iznos ponude u KM.');
+      return;
+    }
+    setSendingMsg(true);
+    const ok = await persistMessage(`${CHAT_OFFER_PREFIX}${parsed}`);
+    if (ok) {
+      setShowOfferBox(false);
+    }
+    setSendingMsg(false);
   }
 
   function handleSelectChatImage(e) {
@@ -780,29 +885,36 @@ export default function App() {
   const normalizedCity = cityFilter.trim().toLowerCase();
   const parsedMaxPrice = parseFloat(maxPriceFilter);
 
-  const filteredProducts = enrichedProducts.filter(p => {
-    if (onlyFavorites && !favorites.includes(p.id)) return false;
+  const filteredProducts = enrichedProducts
+    .filter(p => {
+      if (hideSold && getItemStatus(p.id) === 'Prodano') return false;
+      if (onlyFavorites && !favorites.includes(p.id)) return false;
 
-    const matchesCat = selectedCategory === 'Sve' || p.category === selectedCategory;
-    if (!matchesCat) return false;
+      const matchesCat = selectedCategory === 'Sve' || p.category === selectedCategory;
+      if (!matchesCat) return false;
 
-    if (conditionFilter !== 'Sve' && p.condition !== conditionFilter) return false;
+      if (conditionFilter !== 'Sve' && p.condition !== conditionFilter) return false;
 
-    if (normalizedSize && !(p.size || '').toLowerCase().includes(normalizedSize)) return false;
+      if (normalizedSize && !(p.size || '').toLowerCase().includes(normalizedSize)) return false;
 
-    if (normalizedCity && !(p.city || '').toLowerCase().includes(normalizedCity)) return false;
+      if (normalizedCity && !(p.city || '').toLowerCase().includes(normalizedCity)) return false;
 
-    if (!Number.isNaN(parsedMaxPrice) && parsedMaxPrice > 0 && Number(p.price) > parsedMaxPrice) return false;
+      if (!Number.isNaN(parsedMaxPrice) && parsedMaxPrice > 0 && Number(p.price) > parsedMaxPrice) return false;
 
-    if (!normalizedQuery) return true;
-    return (
-      p.title?.toLowerCase().includes(normalizedQuery) ||
-      p.brand?.toLowerCase().includes(normalizedQuery) ||
-      p.city?.toLowerCase().includes(normalizedQuery) ||
-      p.profiles?.username?.toLowerCase().includes(normalizedQuery) ||
-      p.profiles?.full_name?.toLowerCase().includes(normalizedQuery)
-    );
-  });
+      if (!normalizedQuery) return true;
+      return (
+        p.title?.toLowerCase().includes(normalizedQuery) ||
+        p.brand?.toLowerCase().includes(normalizedQuery) ||
+        p.city?.toLowerCase().includes(normalizedQuery) ||
+        p.profiles?.username?.toLowerCase().includes(normalizedQuery) ||
+        p.profiles?.full_name?.toLowerCase().includes(normalizedQuery)
+      );
+    })
+    .sort((a, b) => {
+      if (sortBy === 'price_asc') return Number(a.price) - Number(b.price);
+      if (sortBy === 'price_desc') return Number(b.price) - Number(a.price);
+      return 0;
+    });
 
   const myProducts = session ? enrichedProducts.filter(p => p.seller_id === session.user.id) : [];
 
@@ -1055,7 +1167,20 @@ export default function App() {
 
           {showFilters && view === 'home' && (
             <div className="border-t border-[#EFECE6] bg-[#FAF8F5]">
-              <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#57534E] mb-1">Sortiranje</label>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs"
+                  >
+                    {SORT_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+
                 <div>
                   <label className="block text-[11px] font-medium text-[#57534E] mb-1">Veličina</label>
                   <input
@@ -1072,7 +1197,7 @@ export default function App() {
                   <select
                     value={conditionFilter}
                     onChange={(e) => setConditionFilter(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs bg-white"
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs"
                   >
                     <option value="Sve">Sva stanja</option>
                     {CONDITIONS.map(c => (
@@ -1092,19 +1217,29 @@ export default function App() {
                   />
                 </div>
 
-                <div className="flex items-end gap-2">
-                  <div className="flex-1">
-                    <label className="block text-[11px] font-medium text-[#57534E] mb-1">Maks. cijena (KM)</label>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#57534E] mb-1">Maks. cijena (KM)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={maxPriceFilter}
+                    onChange={(e) => setMaxPriceFilter(e.target.value)}
+                    placeholder="npr. 50"
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-[#57534E] cursor-pointer py-2">
                     <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={maxPriceFilter}
-                      onChange={(e) => setMaxPriceFilter(e.target.value)}
-                      placeholder="npr. 50"
-                      className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs"
+                      type="checkbox"
+                      checked={hideSold}
+                      onChange={(e) => setHideSold(e.target.checked)}
+                      className="rounded border-[#D6CFC5]"
                     />
-                  </div>
+                    <span>Sakrij prodano</span>
+                  </label>
                   {hasActiveFilters && (
                     <button
                       type="button"
@@ -1493,7 +1628,11 @@ export default function App() {
                   conversations.map((conv) => (
                     <button
                       key={conv.key}
-                      onClick={() => setActiveChat(conv)}
+                      onClick={() => {
+                        setActiveChat(conv);
+                        setShowOfferBox(false);
+                        setOfferPrice(conv.product?.price ? String(conv.product.price) : '');
+                      }}
                       className={`w-full p-4 text-left flex items-center gap-3 hover:bg-[#FAF8F5] transition ${
                         activeChat?.product?.id === conv.product?.id && activeChat?.otherUserId === conv.otherUserId
                           ? 'bg-[#EFE9E0]/60'
@@ -1518,11 +1657,11 @@ export default function App() {
               {activeChat ? (
                 <>
                   <div className="p-4 bg-white border-b border-[#EFECE6] flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
                       <Avatar url={activeChat.otherUserAvatar} name={activeChat.otherUserName} size="md" />
-                      <div>
-                        <p className="text-sm font-semibold">{activeChat.otherUserName}</p>
-                        <p className="text-xs text-[#78716C]">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold truncate">{activeChat.otherUserName}</p>
+                        <p className="text-xs text-[#78716C] truncate">
                           {activeChat.product?.price ? (
                             <>Artikal: <strong>{activeChat.product.title}</strong> ({activeChat.product.price} KM)</>
                           ) : (
@@ -1531,17 +1670,61 @@ export default function App() {
                         </p>
                       </div>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowOfferBox(prev => !prev)}
+                      className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#F9F3E6] border border-[#C9A45C] text-xs font-medium text-[#8C6832] hover:bg-[#F1E4C8] transition"
+                    >
+                      <Tag className="w-3.5 h-3.5" />
+                      <span>Ponudi cijenu</span>
+                    </button>
                   </div>
+
+                  {showOfferBox && (
+                    <form
+                      onSubmit={handleSendOffer}
+                      className="px-4 py-3 bg-[#F9F3E6]/70 border-b border-[#E5D3AD] flex items-center gap-2"
+                    >
+                      <span className="text-xs font-medium text-[#8C6832] shrink-0">Tvoja ponuda (KM):</span>
+                      <input
+                        type="number"
+                        min="0.5"
+                        step="0.5"
+                        required
+                        value={offerPrice}
+                        onChange={(e) => setOfferPrice(e.target.value)}
+                        placeholder="npr. 25"
+                        className="w-28 px-3 py-1.5 rounded-xl bg-white border border-[#C9A45C] text-xs font-semibold"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sendingMsg}
+                        className="px-4 py-1.5 rounded-full bg-[#1C1917] text-white text-xs font-medium hover:bg-[#332E2A] transition disabled:opacity-50"
+                      >
+                        Pošalji ponudu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowOfferBox(false)}
+                        className="ml-auto p-1 text-[#8C6832] hover:text-[#1C1917]"
+                        title="Zatvori"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </form>
+                  )}
 
                   <div className="flex-1 p-5 overflow-y-auto space-y-3 max-h-[340px]">
                     {activeThreadMessages.length === 0 ? (
                       <div className="text-center text-xs text-[#78716C] py-10">
-                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong>, priloži fotografiju ili odaberi brzi upit ispod.
+                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong>, priloži fotografiju, pošalji ponudu ili odaberi brzi upit ispod.
                       </div>
                     ) : (
                       activeThreadMessages.map((msg) => {
                         const isMine = msg.sender_id === session.user.id;
                         const imgUrl = getImageMessageUrl(msg.content);
+                        const offerAmount = getOfferAmount(msg.content);
                         return (
                           <div key={msg.id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
                             {imgUrl ? (
@@ -1559,6 +1742,19 @@ export default function App() {
                                     className="max-h-60 w-auto rounded-xl object-cover"
                                   />
                                 </a>
+                              </div>
+                            ) : offerAmount !== null ? (
+                              <div
+                                className={`max-w-[75%] px-4 py-3 rounded-2xl border ${
+                                  isMine
+                                    ? 'bg-[#F9F3E6] border-[#C9A45C] text-[#1C1917] rounded-br-sm'
+                                    : 'bg-white border-[#C9A45C] text-[#1C1917] rounded-bl-sm'
+                                }`}
+                              >
+                                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8C6832]">
+                                  Ponuda za artikal
+                                </p>
+                                <p className="text-base font-bold text-[#1C1917] mt-0.5">{offerAmount} KM</p>
                               </div>
                             ) : (
                               <div
@@ -2160,18 +2356,155 @@ export default function App() {
               )}
             </div>
 
+            {editingProduct && (
+              <form
+                onSubmit={handleUpdateProduct}
+                className="bg-white p-6 rounded-3xl border border-[#C9A45C] mb-8 space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-lg font-serif font-medium">Uredi oglas: {editingProduct.title}</h3>
+                  <button
+                    type="button"
+                    onClick={() => setEditingProduct(null)}
+                    className="p-1.5 rounded-full hover:bg-[#F5F2EB]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-[#57534E] mb-1">Naziv *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editProdTitle}
+                      onChange={(e) => setEditProdTitle(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#E7E2DA] text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E] mb-1">Cijena (KM) *</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      required
+                      value={editProdPrice}
+                      onChange={(e) => setEditProdPrice(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#E7E2DA] text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs text-[#57534E] mb-1">Kategorija</label>
+                    <select
+                      value={editProdCategory}
+                      onChange={(e) => setEditProdCategory(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-[#E7E2DA] text-sm bg-white"
+                    >
+                      {CATEGORIES.filter(c => c !== 'Sve').map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E] mb-1">Veličina</label>
+                    <input
+                      type="text"
+                      value={editProdSize}
+                      onChange={(e) => setEditProdSize(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#E7E2DA] text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E] mb-1">Brend</label>
+                    <input
+                      type="text"
+                      value={editProdBrand}
+                      onChange={(e) => setEditProdBrand(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#E7E2DA] text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-[#57534E] mb-1">Stanje</label>
+                    <select
+                      value={editProdCondition}
+                      onChange={(e) => setEditProdCondition(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-[#E7E2DA] text-sm bg-white"
+                    >
+                      {CONDITIONS.map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E] mb-1">Grad</label>
+                    <input
+                      type="text"
+                      value={editProdCity}
+                      onChange={(e) => setEditProdCity(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#E7E2DA] text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-[#57534E] mb-1">Opis</label>
+                  <textarea
+                    rows="2"
+                    value={editProdDescription}
+                    onChange={(e) => setEditProdDescription(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-[#E7E2DA] text-sm"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProduct(null)}
+                    className="px-4 py-2 rounded-full border border-[#E7E2DA] text-xs font-medium"
+                  >
+                    Odustani
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingProductEdit}
+                    className="px-5 py-2 rounded-full bg-[#1C1917] text-white text-xs font-medium disabled:opacity-50"
+                  >
+                    {savingProductEdit ? 'Spremanje...' : 'Spremi izmjene'}
+                  </button>
+                </div>
+              </form>
+            )}
+
             <h3 className="text-lg font-serif font-medium mb-4">Moji objavljeni oglasi</h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
               {myProducts.map(item => (
                 <div key={item.id} className="bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] relative group flex flex-col">
                   <img src={item.image_url} alt={item.title} className="w-full aspect-[3/4] object-cover" />
-                  <button
-                    onClick={() => handleDeleteProduct(item.id)}
-                    className="absolute top-2.5 right-2.5 p-2 rounded-full bg-white/90 text-red-600 hover:bg-red-50 transition shadow-sm"
-                    title="Obriši oglas"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => startEditingProduct(item)}
+                      className="p-2 rounded-full bg-white/90 text-[#1C1917] hover:bg-white transition shadow-sm"
+                      title="Uredi oglas"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteProduct(item.id)}
+                      className="p-2 rounded-full bg-white/90 text-red-600 hover:bg-red-50 transition shadow-sm"
+                      title="Obriši oglas"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                   <div className="p-3 flex-1 flex flex-col justify-between gap-2">
                     <div>
                       <p className="font-bold text-sm">{item.price} KM</p>
