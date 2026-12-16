@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   Search, Plus, Heart, User, LogOut, Camera, MapPin,
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
-  MessageCircle, Send, Trash2, Award, AtSign, Edit3
+  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -65,6 +65,9 @@ export default function App() {
   const [profile, setProfile] = useState(null);
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  const [searchedUsers, setSearchedUsers] = useState([]);
+  const [searchingUsers, setSearchingUsers] = useState(false);
 
   const [view, setView] = useState('home');
   const [selectedCategory, setSelectedCategory] = useState('Sve');
@@ -141,6 +144,41 @@ export default function App() {
     fetchProducts();
     return () => subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim().replace(/^@+/, '');
+    if (!trimmed) {
+      setSearchedUsers([]);
+      setSearchingUsers(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingUsers(true);
+
+    const timer = setTimeout(async () => {
+      const pattern = `%${trimmed}%`;
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, full_name, username, avatar_url, city, is_founder, founder_number')
+        .or(`full_name.ilike.${pattern},username.ilike.${pattern},city.ilike.${pattern}`)
+        .limit(12);
+
+      if (!cancelled) {
+        if (!error && data) {
+          setSearchedUsers(data);
+        } else {
+          setSearchedUsers([]);
+        }
+        setSearchingUsers(false);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery]);
 
   async function fetchProfile(userId) {
     const { data } = await supabase.from('profiles').select('*').eq('id', userId).single();
@@ -448,6 +486,37 @@ export default function App() {
     await fetchProducts();
   }
 
+  function startChatWithUser(targetUser, product = null) {
+    if (!session) {
+      setSelectedProduct(null);
+      return openAuthView('login');
+    }
+    if (targetUser.id === session.user.id) {
+      alert('Ovo je tvoj vlastiti profil!');
+      return;
+    }
+
+    const fallbackProduct =
+      product ||
+      products.find(p => p.seller_id === targetUser.id) || {
+        id: `user-${targetUser.id}`,
+        title: `Upit za člana ${targetUser.username ? `@${targetUser.username}` : targetUser.full_name || 'ILERA'}`,
+        price: ''
+      };
+
+    setActiveChat({
+      product: fallbackProduct,
+      otherUserId: targetUser.id,
+      otherUserName: targetUser.username
+        ? `@${targetUser.username}`
+        : targetUser.full_name || 'ILERA član',
+      otherUserAvatar: targetUser.avatar_url || null
+    });
+    setSelectedProduct(null);
+    setView('messages');
+    fetchMessages(session.user.id);
+  }
+
   function startChatWithSeller(product) {
     if (!session) {
       setSelectedProduct(null);
@@ -457,17 +526,15 @@ export default function App() {
       alert('Ovo je tvoj vlastiti oglas!');
       return;
     }
-    setActiveChat({
-      product,
-      otherUserId: product.seller_id,
-      otherUserName: product.profiles?.username
-        ? `@${product.profiles.username}`
-        : product.profiles?.full_name || 'ILERA član',
-      otherUserAvatar: product.profiles?.avatar_url || null
-    });
-    setSelectedProduct(null);
-    setView('messages');
-    fetchMessages(session.user.id);
+    startChatWithUser(
+      {
+        id: product.seller_id,
+        full_name: product.profiles?.full_name,
+        username: product.profiles?.username,
+        avatar_url: product.profiles?.avatar_url
+      },
+      product
+    );
   }
 
   async function handleSendMessage(e) {
@@ -475,8 +542,11 @@ export default function App() {
     if (!newMessage.trim() || !activeChat || !session) return;
     setSendingMsg(true);
 
+    const isRealProductId = typeof activeChat.product?.id === 'number' ||
+      (typeof activeChat.product?.id === 'string' && !activeChat.product.id.startsWith('user-'));
+
     const { error } = await supabase.from('messages').insert({
-      product_id: activeChat.product.id,
+      product_id: isRealProductId ? activeChat.product.id : null,
       sender_id: session.user.id,
       receiver_id: activeChat.otherUserId,
       content: newMessage.trim()
@@ -495,13 +565,17 @@ export default function App() {
     setFavorites(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]);
   }
 
+  const normalizedQuery = searchQuery.trim().toLowerCase().replace(/^@+/, '');
+
   const filteredProducts = products.filter(p => {
     const matchesCat = selectedCategory === 'Sve' || p.category === selectedCategory;
+    if (!normalizedQuery) return matchesCat;
     const matchesSearch =
-      p.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.brand?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.city?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.profiles?.username?.toLowerCase().includes(searchQuery.toLowerCase());
+      p.title?.toLowerCase().includes(normalizedQuery) ||
+      p.brand?.toLowerCase().includes(normalizedQuery) ||
+      p.city?.toLowerCase().includes(normalizedQuery) ||
+      p.profiles?.username?.toLowerCase().includes(normalizedQuery) ||
+      p.profiles?.full_name?.toLowerCase().includes(normalizedQuery);
     return matchesCat && matchesSearch;
   });
 
@@ -512,11 +586,16 @@ export default function App() {
     const map = new Map();
     messages.forEach(msg => {
       const otherUser = msg.sender_id === session.user.id ? msg.receiver : msg.sender;
-      if (!otherUser || !msg.products) return;
-      const key = `${msg.product_id}_${otherUser.id}`;
+      if (!otherUser) return;
+      const productRef = msg.products || {
+        id: `user-${otherUser.id}`,
+        title: 'Direktna poruka',
+        price: ''
+      };
+      const key = `${productRef.id}_${otherUser.id}`;
       map.set(key, {
         key,
-        product: msg.products,
+        product: productRef,
         otherUserId: otherUser.id,
         otherUserName: otherUser.username ? `@${otherUser.username}` : otherUser.full_name || 'ILERA član',
         otherUserAvatar: otherUser.avatar_url || null,
@@ -528,11 +607,13 @@ export default function App() {
   }
 
   const activeThreadMessages = activeChat
-    ? messages.filter(
-        m =>
-          m.product_id === activeChat.product.id &&
-          (m.sender_id === activeChat.otherUserId || m.receiver_id === activeChat.otherUserId)
-      )
+    ? messages.filter(m => {
+        const sameOtherUser = m.sender_id === activeChat.otherUserId || m.receiver_id === activeChat.otherUserId;
+        if (!sameOtherUser) return false;
+        const isDirectChat = typeof activeChat.product?.id === 'string' && activeChat.product.id.startsWith('user-');
+        if (isDirectChat) return !m.product_id;
+        return m.product_id === activeChat.product?.id;
+      })
     : [];
 
   return (
@@ -540,7 +621,14 @@ export default function App() {
       {/* HEADER */}
       <header className="sticky top-0 z-40 bg-[#FAF8F5]/95 backdrop-blur border-b border-[#E7E2DA]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
-          <button onClick={() => setView('home')} className="flex flex-col items-start text-left">
+          <button
+            onClick={() => {
+              setSearchQuery('');
+              setSelectedCategory('Sve');
+              setView('home');
+            }}
+            className="flex flex-col items-start text-left"
+          >
             <span className="text-2xl sm:text-3xl font-serif tracking-[0.22em] font-semibold text-[#1C1917]">
               ILERA
             </span>
@@ -554,10 +642,23 @@ export default function App() {
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                if (view !== 'home') setView('home');
+              }}
               placeholder="Pretraži brendove, odjeću, korisnike..."
-              className="w-full pl-11 pr-4 py-2.5 bg-white border border-[#E7E2DA] rounded-full text-sm focus:outline-none focus:border-[#1C1917]"
+              className="w-full pl-11 pr-9 py-2.5 bg-white border border-[#E7E2DA] rounded-full text-sm focus:outline-none focus:border-[#1C1917]"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#78716C] hover:text-[#1C1917]"
+                title="Obriši pretragu"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
@@ -630,10 +731,23 @@ export default function App() {
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                if (view !== 'home') setView('home');
+              }}
               placeholder="Pretraži artikle, brendove, korisnike..."
-              className="w-full pl-10 pr-4 py-2 bg-white border border-[#E7E2DA] rounded-full text-sm focus:outline-none"
+              className="w-full pl-10 pr-9 py-2 bg-white border border-[#E7E2DA] rounded-full text-sm focus:outline-none"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#78716C] hover:text-[#1C1917]"
+                title="Obriši pretragu"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -661,49 +775,127 @@ export default function App() {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
         {view === 'home' && (
           <>
-            <div className="rounded-3xl bg-[#EFE9E0] p-6 sm:p-10 mb-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 border border-[#E2D9CC]">
-              <div className="max-w-xl">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/80 text-[11px] font-medium tracking-wider uppercase text-[#57534E] mb-4">
-                  <Sparkles className="w-3.5 h-3.5 text-[#8C6D46]" />
-                  <span>Prvi moderni fashion marketplace u BiH</span>
+            {!normalizedQuery && (
+              <div className="rounded-3xl bg-[#EFE9E0] p-6 sm:p-10 mb-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 border border-[#E2D9CC]">
+                <div className="max-w-xl">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/80 text-[11px] font-medium tracking-wider uppercase text-[#57534E] mb-4">
+                    <Sparkles className="w-3.5 h-3.5 text-[#8C6D46]" />
+                    <span>Prvi moderni fashion marketplace u BiH</span>
+                  </div>
+                  <h1 className="text-3xl sm:text-4xl font-serif font-medium text-[#1C1917] leading-tight mb-3">
+                    Daj svojoj odjeći novi život. Zaradi bez provizije.
+                  </h1>
+                  <p className="text-sm sm:text-base text-[#57534E] mb-6">
+                    Objavi artikle iz svog ormara u manje od 60 sekundi i dogovori prodaju sigurno putem poruka na stranici — bez dijeljenja broja mobitela.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      onClick={() => (session ? setView('sell') : openAuthView('login'))}
+                      className="inline-flex items-center gap-2 bg-[#1C1917] text-white px-6 py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
+                    >
+                      <span>Objavi prvi oglas</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#F9F3E6] border border-[#C9A45C] text-xs font-medium text-[#8C6832]">
+                      <Award className="w-3.5 h-3.5 text-[#B68B40]" />
+                      <span>Prvih 50 prodavača (3+ artikla) dobiva zlatni bedž osnivača</span>
+                    </span>
+                  </div>
                 </div>
-                <h1 className="text-3xl sm:text-4xl font-serif font-medium text-[#1C1917] leading-tight mb-3">
-                  Daj svojoj odjeći novi život. Zaradi bez provizije.
-                </h1>
-                <p className="text-sm sm:text-base text-[#57534E] mb-6">
-                  Objavi artikle iz svog ormara u manje od 60 sekundi i dogovori prodaju sigurno putem poruka na stranici — bez dijeljenja broja mobitela.
-                </p>
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    onClick={() => (session ? setView('sell') : openAuthView('login'))}
-                    className="inline-flex items-center gap-2 bg-[#1C1917] text-white px-6 py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
-                  >
-                    <span>Objavi prvi oglas</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                  <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#F9F3E6] border border-[#C9A45C] text-xs font-medium text-[#8C6832]">
-                    <Award className="w-3.5 h-3.5 text-[#B68B40]" />
-                    <span>Prvih 50 prodavača (3+ artikla) dobiva zlatni bedž osnivača</span>
+                <div className="grid grid-cols-2 gap-3 w-full md:w-auto text-xs">
+                  <div className="bg-white/90 p-4 rounded-2xl border border-[#E7E2DA]">
+                    <ShieldCheck className="w-5 h-5 text-[#8C6D46] mb-2" />
+                    <p className="font-semibold text-[#1C1917]">100% privatnost</p>
+                    <p className="text-[#78716C] mt-0.5">Dopisivanje unutar stranice bez otkrivanja broja.</p>
+                  </div>
+                  <div className="bg-white/90 p-4 rounded-2xl border border-[#E7E2DA]">
+                    <ShoppingBag className="w-5 h-5 text-[#8C6D46] mb-2" />
+                    <p className="font-semibold text-[#1C1917]">0% provizije</p>
+                    <p className="text-[#78716C] mt-0.5">Sav iznos od prodaje ostaje tebi.</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* REZULTATI KORISNIKA KOD PRETRAGE */}
+            {normalizedQuery && (
+              <section className="mb-10">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-[#8C6D46]" />
+                    <h2 className="text-xl font-serif font-medium">Korisnici</h2>
+                  </div>
+                  <span className="text-xs text-[#78716C]">
+                    {searchingUsers ? 'Traženje...' : `${searchedUsers.length} pronađeno`}
                   </span>
                 </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3 w-full md:w-auto text-xs">
-                <div className="bg-white/90 p-4 rounded-2xl border border-[#E7E2DA]">
-                  <ShieldCheck className="w-5 h-5 text-[#8C6D46] mb-2" />
-                  <p className="font-semibold text-[#1C1917]">100% privatnost</p>
-                  <p className="text-[#78716C] mt-0.5">Dopisivanje unutar stranice bez otkrivanja broja.</p>
-                </div>
-                <div className="bg-white/90 p-4 rounded-2xl border border-[#E7E2DA]">
-                  <ShoppingBag className="w-5 h-5 text-[#8C6D46] mb-2" />
-                  <p className="font-semibold text-[#1C1917]">0% provizije</p>
-                  <p className="text-[#78716C] mt-0.5">Sav iznos od prodaje ostaje tebi.</p>
-                </div>
-              </div>
-            </div>
+
+                {searchingUsers ? (
+                  <div className="bg-white rounded-2xl border border-[#E7E2DA] p-6 text-center text-xs text-[#78716C]">
+                    Pretražujem korisnike...
+                  </div>
+                ) : searchedUsers.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-[#E7E2DA] p-6 text-center text-xs text-[#78716C]">
+                    Nema korisnika koji odgovaraju upitu &ldquo;{searchQuery.trim()}&rdquo;.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {searchedUsers.map((u) => {
+                      const userProductsCount = products.filter(p => p.seller_id === u.id).length;
+                      const isMe = session?.user?.id === u.id;
+                      return (
+                        <div
+                          key={u.id}
+                          className="bg-white p-4 rounded-2xl border border-[#E7E2DA] flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Avatar
+                              url={u.avatar_url}
+                              name={u.full_name || u.username}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="text-sm font-semibold text-[#1C1917] truncate">
+                                  {u.full_name || (u.username ? `@${u.username}` : 'ILERA član')}
+                                </p>
+                                {u.is_founder && <FounderBadge founderNumber={u.founder_number} compact />}
+                              </div>
+                              {u.username && (
+                                <p className="text-xs font-medium text-[#8C6D46] truncate">@{u.username}</p>
+                              )}
+                              <p className="text-[11px] text-[#78716C] truncate mt-0.5">
+                                {u.city || 'BiH'} • {userProductsCount} {userProductsCount === 1 ? 'oglas' : 'oglasa'}
+                              </p>
+                            </div>
+                          </div>
+
+                          {!isMe && (
+                            <button
+                              type="button"
+                              onClick={() => startChatWithUser(u)}
+                              className="shrink-0 px-3.5 py-2 rounded-full bg-[#FAF8F5] border border-[#E7E2DA] text-xs font-medium text-[#1C1917] hover:border-[#1C1917] transition flex items-center gap-1.5"
+                              title="Pošalji poruku"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>Poruka</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
 
             <div className="flex items-center justify-between mb-6">
               <h2 className="text-xl font-serif font-medium">
-                {selectedCategory === 'Sve' ? 'Najnoviji oglasi' : selectedCategory}
+                {normalizedQuery
+                  ? `Oglasi za "${searchQuery.trim()}"`
+                  : selectedCategory === 'Sve'
+                  ? 'Najnoviji oglasi'
+                  : selectedCategory}
               </h2>
               <span className="text-xs text-[#78716C]">{filteredProducts.length} artikala</span>
             </div>
@@ -713,14 +905,22 @@ export default function App() {
             ) : filteredProducts.length === 0 ? (
               <div className="text-center py-20 bg-white rounded-3xl border border-[#E7E2DA]">
                 <ShoppingBag className="w-10 h-10 text-[#A8A29E] mx-auto mb-3" />
-                <p className="text-base font-medium text-[#1C1917]">Još nema oglasa u ovoj kategoriji</p>
-                <p className="text-sm text-[#78716C] mt-1 mb-5">Budi prva koja će objaviti artikal na ILERA platformi!</p>
-                <button
-                  onClick={() => (session ? setView('sell') : openAuthView('login'))}
-                  className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium"
-                >
-                  + Dodaj oglas
-                </button>
+                <p className="text-base font-medium text-[#1C1917]">
+                  {normalizedQuery ? 'Nema pronađenih oglasa za ovaj pojam' : 'Još nema oglasa u ovoj kategoriji'}
+                </p>
+                <p className="text-sm text-[#78716C] mt-1 mb-5">
+                  {normalizedQuery
+                    ? 'Probaj pretražiti drugi pojam ili pogledaj pronađene korisnike iznad.'
+                    : 'Budi prva koja će objaviti artikal na ILERA platformi!'}
+                </p>
+                {!normalizedQuery && (
+                  <button
+                    onClick={() => (session ? setView('sell') : openAuthView('login'))}
+                    className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium"
+                  >
+                    + Dodaj oglas
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
@@ -797,7 +997,7 @@ export default function App() {
               <div className="flex-1 overflow-y-auto divide-y divide-[#F5F2EB]">
                 {conversations.length === 0 && !activeChat ? (
                   <div className="p-6 text-center text-xs text-[#78716C]">
-                    Još nemaš poruka. Klikni na bilo koji oglas i pošalji upit prodavaču!
+                    Još nemaš poruka. Klikni na bilo koji oglas ili pronađi korisnika u tražilici i pošalji poruku!
                   </div>
                 ) : (
                   conversations.map((conv) => (
@@ -805,7 +1005,7 @@ export default function App() {
                       key={conv.key}
                       onClick={() => setActiveChat(conv)}
                       className={`w-full p-4 text-left flex items-center gap-3 hover:bg-[#FAF8F5] transition ${
-                        activeChat?.product.id === conv.product.id && activeChat?.otherUserId === conv.otherUserId
+                        activeChat?.product?.id === conv.product?.id && activeChat?.otherUserId === conv.otherUserId
                           ? 'bg-[#EFE9E0]/60'
                           : ''
                       }`}
@@ -813,7 +1013,9 @@ export default function App() {
                       <Avatar url={conv.otherUserAvatar} name={conv.otherUserName} size="md" />
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold text-[#1C1917] truncate">{conv.otherUserName}</p>
-                        <p className="text-xs text-[#8C6D46] truncate">{conv.product.title} • {conv.product.price} KM</p>
+                        <p className="text-xs text-[#8C6D46] truncate">
+                          {conv.product?.title}{conv.product?.price ? ` • ${conv.product.price} KM` : ''}
+                        </p>
                         <p className="text-xs text-[#78716C] truncate mt-0.5">{conv.lastMessage}</p>
                       </div>
                     </button>
@@ -831,7 +1033,11 @@ export default function App() {
                       <div>
                         <p className="text-sm font-semibold">{activeChat.otherUserName}</p>
                         <p className="text-xs text-[#78716C]">
-                          Artikal: <strong>{activeChat.product.title}</strong> ({activeChat.product.price} KM)
+                          {activeChat.product?.price ? (
+                            <>Artikal: <strong>{activeChat.product.title}</strong> ({activeChat.product.price} KM)</>
+                          ) : (
+                            activeChat.product?.title || 'Razgovor'
+                          )}
                         </p>
                       </div>
                     </div>
@@ -840,7 +1046,7 @@ export default function App() {
                   <div className="flex-1 p-5 overflow-y-auto space-y-3 max-h-[360px]">
                     {activeThreadMessages.length === 0 ? (
                       <div className="text-center text-xs text-[#78716C] py-10">
-                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong> (npr. je li artikal dostupan i kako šaljete).
+                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong>.
                       </div>
                     ) : (
                       activeThreadMessages.map((msg) => {
