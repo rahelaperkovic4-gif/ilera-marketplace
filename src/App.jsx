@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   Search, Plus, Heart, User, LogOut, Camera, MapPin,
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
-  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users, SlidersHorizontal
+  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users, SlidersHorizontal, ArrowLeft
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -77,7 +77,9 @@ export default function App() {
 
   const [view, setView] = useState('home');
   const [selectedCategory, setSelectedCategory] = useState('Sve');
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [viewedUser, setViewedUser] = useState(null);
 
   const [showFilters, setShowFilters] = useState(false);
   const [sizeFilter, setSizeFilter] = useState('');
@@ -250,14 +252,31 @@ export default function App() {
     setCityFilter('');
     setMaxPriceFilter('');
     setSelectedCategory('Sve');
+    setOnlyFavorites(false);
     setSearchQuery('');
+  }
+
+  function openPublicProfile(userObj) {
+    if (!userObj?.id) return;
+    if (session?.user?.id === userObj.id) {
+      setEditingProfile(false);
+      setProfileMsg('');
+      setSelectedProduct(null);
+      setView('profile');
+      return;
+    }
+    const foundFull = publicProfiles.find(p => p.id === userObj.id);
+    setViewedUser(foundFull || userObj);
+    setSelectedProduct(null);
+    setView('user-profile');
   }
 
   const hasActiveFilters =
     sizeFilter.trim() !== '' ||
     conditionFilter !== 'Sve' ||
     cityFilter.trim() !== '' ||
-    maxPriceFilter.trim() !== '';
+    maxPriceFilter.trim() !== '' ||
+    onlyFavorites;
 
   async function uploadAvatarFile(userId, file) {
     const fileExt = file.name.split('.').pop();
@@ -625,6 +644,8 @@ export default function App() {
   const parsedMaxPrice = parseFloat(maxPriceFilter);
 
   const filteredProducts = products.filter(p => {
+    if (onlyFavorites && !favorites.includes(p.id)) return false;
+
     const matchesCat = selectedCategory === 'Sve' || p.category === selectedCategory;
     if (!matchesCat) return false;
 
@@ -647,6 +668,10 @@ export default function App() {
   });
 
   const myProducts = session ? products.filter(p => p.seller_id === session.user.id) : [];
+
+  const viewedUserProducts = viewedUser
+    ? products.filter(p => p.seller_id === viewedUser.id)
+    : [];
 
   const receivedMessagesCount = session
     ? messages.filter(m => m.receiver_id === session.user.id).length
@@ -704,6 +729,7 @@ export default function App() {
           <button
             onClick={() => {
               resetFilters();
+              setViewedUser(null);
               setView('home');
             }}
             className="flex flex-col items-start text-left"
@@ -844,7 +870,7 @@ export default function App() {
                   key={cat}
                   onClick={() => { setSelectedCategory(cat); setView('home'); }}
                   className={`px-4 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${
-                    selectedCategory === cat && view === 'home'
+                    selectedCategory === cat && view === 'home' && !onlyFavorites
                       ? 'bg-[#1C1917] text-white'
                       : 'text-[#57534E] hover:bg-[#EFECE6]'
                   }`}
@@ -852,6 +878,21 @@ export default function App() {
                   {cat}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyFavorites(prev => !prev);
+                  setView('home');
+                }}
+                className={`px-4 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition inline-flex items-center gap-1.5 ${
+                  onlyFavorites && view === 'home'
+                    ? 'bg-[#1C1917] text-white'
+                    : 'text-[#57534E] hover:bg-[#EFECE6]'
+                }`}
+              >
+                <Heart className={`w-3.5 h-3.5 ${onlyFavorites ? 'fill-red-400 text-red-400' : ''}`} />
+                <span>Spašeno ({favorites.length})</span>
+              </button>
             </div>
 
             <button
@@ -927,12 +968,7 @@ export default function App() {
                   {hasActiveFilters && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setSizeFilter('');
-                        setConditionFilter('Sve');
-                        setCityFilter('');
-                        setMaxPriceFilter('');
-                      }}
+                      onClick={resetFilters}
                       className="px-3 py-2 rounded-xl border border-[#E7E2DA] bg-white text-xs text-[#57534E] hover:text-[#1C1917]"
                       title="Očisti filtere"
                     >
@@ -1023,7 +1059,11 @@ export default function App() {
                           key={u.id}
                           className="bg-white p-4 rounded-2xl border border-[#E7E2DA] flex items-center justify-between gap-3"
                         >
-                          <div className="flex items-center gap-3 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => openPublicProfile(u)}
+                            className="flex items-center gap-3 min-w-0 text-left hover:opacity-80 transition flex-1"
+                          >
                             <Avatar
                               url={u.avatar_url}
                               name={u.full_name || u.username}
@@ -1043,7 +1083,7 @@ export default function App() {
                                 {u.city || 'BiH'} • {userProductsCount} {userProductsCount === 1 ? 'oglas' : 'oglasa'}
                               </p>
                             </div>
-                          </div>
+                          </button>
 
                           {!isMe && (
                             <button
@@ -1066,7 +1106,9 @@ export default function App() {
 
             <div className="flex items-center justify-between mb-6">
               <h2 className="text-xl font-serif font-medium">
-                {normalizedQuery
+                {onlyFavorites
+                  ? 'Spašeni artikli'
+                  : normalizedQuery
                   ? `Oglasi za "${searchQuery.trim()}"`
                   : selectedCategory === 'Sve'
                   ? 'Najnoviji oglasi'
@@ -1081,12 +1123,16 @@ export default function App() {
               <div className="text-center py-20 bg-white rounded-3xl border border-[#E7E2DA]">
                 <ShoppingBag className="w-10 h-10 text-[#A8A29E] mx-auto mb-3" />
                 <p className="text-base font-medium text-[#1C1917]">
-                  {normalizedQuery || hasActiveFilters
+                  {onlyFavorites
+                    ? 'Još nemaš spašenih artikala'
+                    : normalizedQuery || hasActiveFilters
                     ? 'Nema pronađenih oglasa za odabrane kriterije'
                     : 'Još nema oglasa u ovoj kategoriji'}
                 </p>
                 <p className="text-sm text-[#78716C] mt-1 mb-5">
-                  {normalizedQuery || hasActiveFilters
+                  {onlyFavorites
+                    ? 'Klikni srce na bilo kojem artiklu da ga sačuvaš za kasnije.'
+                    : normalizedQuery || hasActiveFilters
                     ? 'Probaj promijeniti ili poništiti filtere ili pogledaj pronađene korisnike iznad.'
                     : 'Budi prva koja će objaviti artikal na ILERA platformi!'}
                 </p>
@@ -1140,8 +1186,8 @@ export default function App() {
                         </span>
                       )}
                     </div>
-                    <div onClick={() => setSelectedProduct(item)} className="p-3.5 cursor-pointer flex-1 flex flex-col justify-between">
-                      <div>
+                    <div className="p-3.5 flex-1 flex flex-col justify-between">
+                      <div onClick={() => setSelectedProduct(item)} className="cursor-pointer">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-base font-bold text-[#1C1917]">{item.price} KM</span>
                           {item.brand && <span className="text-[11px] text-[#78716C] uppercase truncate">{item.brand}</span>}
@@ -1149,7 +1195,21 @@ export default function App() {
                         <h3 className="text-sm font-medium text-[#292524] line-clamp-1 mt-1">{item.title}</h3>
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] text-[#78716C] mt-3 pt-2.5 border-t border-[#F5F2EB]">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openPublicProfile({
+                              id: item.seller_id,
+                              full_name: item.profiles?.full_name,
+                              username: item.profiles?.username,
+                              avatar_url: item.profiles?.avatar_url,
+                              city: item.profiles?.city || item.city,
+                              is_founder: item.profiles?.is_founder,
+                              founder_number: item.profiles?.founder_number
+                            })
+                          }
+                          className="flex items-center gap-1.5 min-w-0 text-left hover:text-[#1C1917] transition"
+                        >
                           <Avatar
                             url={item.profiles?.avatar_url}
                             name={item.profiles?.username || item.profiles?.full_name}
@@ -1158,7 +1218,7 @@ export default function App() {
                           <span className="truncate font-medium text-[#57534E]">
                             {item.profiles?.username ? `@${item.profiles.username}` : item.profiles?.full_name || 'Član'}
                           </span>
-                        </div>
+                        </button>
                         <span className="shrink-0">{item.city || 'BiH'}</span>
                       </div>
                     </div>
@@ -1167,6 +1227,97 @@ export default function App() {
               </div>
             )}
           </>
+        )}
+
+        {/* PUBLIC USER PROFILE VIEW */}
+        {view === 'user-profile' && viewedUser && (
+          <div className="max-w-5xl mx-auto">
+            <button
+              type="button"
+              onClick={() => setView('home')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#57534E] hover:text-[#1C1917] mb-5"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Natrag na oglase</span>
+            </button>
+
+            <div className="bg-white p-6 rounded-3xl border border-[#E7E2DA] mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <Avatar
+                  url={viewedUser.avatar_url}
+                  name={viewedUser.full_name || viewedUser.username}
+                  size="lg"
+                />
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-2xl font-serif font-medium">
+                      {viewedUser.full_name || (viewedUser.username ? `@${viewedUser.username}` : 'ILERA član')}
+                    </h2>
+                    {viewedUser.is_founder && <FounderBadge founderNumber={viewedUser.founder_number} />}
+                  </div>
+                  {viewedUser.username && (
+                    <p className="text-sm font-medium text-[#8C6D46] mt-0.5">@{viewedUser.username}</p>
+                  )}
+                  <p className="text-sm text-[#78716C] flex items-center gap-1 mt-1">
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>{viewedUser.city || 'Bosna i Hercegovina'}</span>
+                  </p>
+                </div>
+              </div>
+
+              {session?.user?.id !== viewedUser.id && (
+                <button
+                  type="button"
+                  onClick={() => startChatWithUser(viewedUser)}
+                  className="self-start sm:self-center inline-flex items-center gap-2 bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Pošalji poruku</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-serif font-medium">Objavljeni oglasi</h3>
+              <span className="text-xs text-[#78716C]">{viewedUserProducts.length} artikala</span>
+            </div>
+
+            {viewedUserProducts.length === 0 ? (
+              <div className="bg-white rounded-3xl border border-[#E7E2DA] p-10 text-center text-sm text-[#78716C]">
+                Ovaj korisnik još nema objavljenih oglasa.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
+                {viewedUserProducts.map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => setSelectedProduct(item)}
+                    className="group bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] hover:shadow-md transition cursor-pointer"
+                  >
+                    <div className="relative aspect-[3/4] bg-[#F5F2EB] overflow-hidden">
+                      <img
+                        src={item.image_url}
+                        alt={item.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                      />
+                      {item.size && (
+                        <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/90 text-[11px] font-medium">
+                          Veličina: {item.size}
+                        </span>
+                      )}
+                    </div>
+                    <div className="p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-bold text-[#1C1917]">{item.price} KM</span>
+                        {item.brand && <span className="text-[11px] text-[#78716C] uppercase truncate">{item.brand}</span>}
+                      </div>
+                      <h4 className="text-sm font-medium text-[#292524] line-clamp-1 mt-1">{item.title}</h4>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         {/* MESSAGES VIEW */}
@@ -1840,7 +1991,21 @@ export default function App() {
               </div>
 
               <div className="mt-6 pt-4 border-t border-[#EFECE6]">
-                <div className="flex items-center gap-3 mb-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPublicProfile({
+                      id: selectedProduct.seller_id,
+                      full_name: selectedProduct.profiles?.full_name,
+                      username: selectedProduct.profiles?.username,
+                      avatar_url: selectedProduct.profiles?.avatar_url,
+                      city: selectedProduct.profiles?.city || selectedProduct.city,
+                      is_founder: selectedProduct.profiles?.is_founder,
+                      founder_number: selectedProduct.profiles?.founder_number
+                    })
+                  }
+                  className="flex items-center gap-3 mb-3 text-left hover:opacity-80 transition w-full"
+                >
                   <Avatar
                     url={selectedProduct.profiles?.avatar_url}
                     name={selectedProduct.profiles?.username || selectedProduct.profiles?.full_name}
@@ -1848,7 +2013,7 @@ export default function App() {
                   />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <strong className="text-sm text-[#1C1917] truncate">
+                      <strong className="text-sm text-[#1C1917] truncate underline decoration-[#D6CFC5]">
                         {selectedProduct.profiles?.username
                           ? `@${selectedProduct.profiles.username}`
                           : selectedProduct.profiles?.full_name || 'ILERA član'}
@@ -1859,7 +2024,7 @@ export default function App() {
                     </div>
                     <p className="text-xs text-[#78716C]">{selectedProduct.city}</p>
                   </div>
-                </div>
+                </button>
                 <button
                   onClick={() => startChatWithSeller(selectedProduct)}
                   className="w-full bg-[#1C1917] text-white py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition flex items-center justify-center gap-2"
