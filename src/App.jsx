@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import {
   Search, Plus, Heart, User, LogOut, Camera, MapPin,
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
-  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users
+  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users, SlidersHorizontal
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -13,6 +13,11 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const CATEGORIES = ['Sve', 'Žene', 'Muškarci', 'Djeca', 'Obuća', 'Torbe i dodaci', 'Dom i ostalo'];
 const CONDITIONS = ['Novo s etiketom', 'Novo bez etikete', 'Vrlo dobro', 'Dobro'];
+const QUICK_REPLIES = [
+  'Je li još dostupno?',
+  'Može li niža cijena?',
+  'Koje su mjere artikla?'
+];
 
 function FounderBadge({ founderNumber, compact = false }) {
   return (
@@ -73,6 +78,13 @@ export default function App() {
   const [view, setView] = useState('home');
   const [selectedCategory, setSelectedCategory] = useState('Sve');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const [showFilters, setShowFilters] = useState(false);
+  const [sizeFilter, setSizeFilter] = useState('');
+  const [conditionFilter, setConditionFilter] = useState('Sve');
+  const [cityFilter, setCityFilter] = useState('');
+  const [maxPriceFilter, setMaxPriceFilter] = useState('');
+
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [favorites, setFavorites] = useState([]);
 
@@ -80,6 +92,7 @@ export default function App() {
   const [activeChat, setActiveChat] = useState(null);
   const [newMessage, setNewMessage] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
+  const messageInputRef = useRef(null);
 
   const [authMode, setAuthMode] = useState('login');
   const [email, setEmail] = useState('');
@@ -230,6 +243,21 @@ export default function App() {
   function cleanUsername(val) {
     return val.toLowerCase().replace(/[^a-z0-9._]/g, '');
   }
+
+  function resetFilters() {
+    setSizeFilter('');
+    setConditionFilter('Sve');
+    setCityFilter('');
+    setMaxPriceFilter('');
+    setSelectedCategory('Sve');
+    setSearchQuery('');
+  }
+
+  const hasActiveFilters =
+    sizeFilter.trim() !== '' ||
+    conditionFilter !== 'Sve' ||
+    cityFilter.trim() !== '' ||
+    maxPriceFilter.trim() !== '';
 
   async function uploadAvatarFile(userId, file) {
     const fileExt = file.name.split('.').pop();
@@ -548,6 +576,13 @@ export default function App() {
     );
   }
 
+  function applyQuickReply(text) {
+    setNewMessage(text);
+    setTimeout(() => {
+      messageInputRef.current?.focus();
+    }, 20);
+  }
+
   async function handleSendMessage(e) {
     e.preventDefault();
     if (!newMessage.trim() || !activeChat || !session) return;
@@ -585,20 +620,37 @@ export default function App() {
   }
 
   const normalizedQuery = searchQuery.trim().toLowerCase().replace(/^@+/, '');
+  const normalizedSize = sizeFilter.trim().toLowerCase();
+  const normalizedCity = cityFilter.trim().toLowerCase();
+  const parsedMaxPrice = parseFloat(maxPriceFilter);
 
   const filteredProducts = products.filter(p => {
     const matchesCat = selectedCategory === 'Sve' || p.category === selectedCategory;
-    if (!normalizedQuery) return matchesCat;
-    const matchesSearch =
+    if (!matchesCat) return false;
+
+    if (conditionFilter !== 'Sve' && p.condition !== conditionFilter) return false;
+
+    if (normalizedSize && !(p.size || '').toLowerCase().includes(normalizedSize)) return false;
+
+    if (normalizedCity && !(p.city || '').toLowerCase().includes(normalizedCity)) return false;
+
+    if (!Number.isNaN(parsedMaxPrice) && parsedMaxPrice > 0 && Number(p.price) > parsedMaxPrice) return false;
+
+    if (!normalizedQuery) return true;
+    return (
       p.title?.toLowerCase().includes(normalizedQuery) ||
       p.brand?.toLowerCase().includes(normalizedQuery) ||
       p.city?.toLowerCase().includes(normalizedQuery) ||
       p.profiles?.username?.toLowerCase().includes(normalizedQuery) ||
-      p.profiles?.full_name?.toLowerCase().includes(normalizedQuery);
-    return matchesCat && matchesSearch;
+      p.profiles?.full_name?.toLowerCase().includes(normalizedQuery)
+    );
   });
 
   const myProducts = session ? products.filter(p => p.seller_id === session.user.id) : [];
+
+  const receivedMessagesCount = session
+    ? messages.filter(m => m.receiver_id === session.user.id).length
+    : 0;
 
   const conversations = [];
   if (session) {
@@ -651,8 +703,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
           <button
             onClick={() => {
-              setSearchQuery('');
-              setSelectedCategory('Sve');
+              resetFilters();
               setView('home');
             }}
             className="flex flex-col items-start text-left"
@@ -710,6 +761,11 @@ export default function App() {
                   title="Poruke"
                 >
                   <MessageCircle className="w-4 h-4" />
+                  {receivedMessagesCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#8C6832] text-white text-[10px] font-semibold flex items-center justify-center">
+                      {receivedMessagesCount > 99 ? '99+' : receivedMessagesCount}
+                    </span>
+                  )}
                 </button>
                 <button
                   onClick={() => { setEditingProfile(false); setProfileMsg(''); setView('profile'); }}
@@ -779,23 +835,114 @@ export default function App() {
           </div>
         </div>
 
-        {/* CATEGORIES */}
+        {/* CATEGORIES + FILTER TOGGLE */}
         <div className="border-t border-[#EFECE6] bg-white/60">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center gap-2 overflow-x-auto py-2.5 no-scrollbar">
-            {CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                onClick={() => { setSelectedCategory(cat); setView('home'); }}
-                className={`px-4 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${
-                  selectedCategory === cat && view === 'home'
-                    ? 'bg-[#1C1917] text-white'
-                    : 'text-[#57534E] hover:bg-[#EFECE6]'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-3 py-2.5">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+              {CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  onClick={() => { setSelectedCategory(cat); setView('home'); }}
+                  className={`px-4 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${
+                    selectedCategory === cat && view === 'home'
+                      ? 'bg-[#1C1917] text-white'
+                      : 'text-[#57534E] hover:bg-[#EFECE6]'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setView('home');
+                setShowFilters(prev => !prev);
+              }}
+              className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border transition ${
+                showFilters || hasActiveFilters
+                  ? 'bg-[#EFE9E0] border-[#8C6D46] text-[#1C1917]'
+                  : 'bg-white border-[#E7E2DA] text-[#57534E] hover:border-[#1C1917]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filteri</span>
+              {hasActiveFilters && <span className="w-2 h-2 rounded-full bg-[#8C6832]" />}
+            </button>
           </div>
+
+          {showFilters && view === 'home' && (
+            <div className="border-t border-[#EFECE6] bg-[#FAF8F5]">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#57534E] mb-1">Veličina</label>
+                  <input
+                    type="text"
+                    value={sizeFilter}
+                    onChange={(e) => setSizeFilter(e.target.value)}
+                    placeholder="npr. S, M, 38"
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-[#57534E] mb-1">Stanje</label>
+                  <select
+                    value={conditionFilter}
+                    onChange={(e) => setConditionFilter(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs bg-white"
+                  >
+                    <option value="Sve">Sva stanja</option>
+                    {CONDITIONS.map(c => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-[#57534E] mb-1">Grad</label>
+                  <input
+                    type="text"
+                    value={cityFilter}
+                    onChange={(e) => setCityFilter(e.target.value)}
+                    placeholder="npr. Livno, Sarajevo"
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs"
+                  />
+                </div>
+
+                <div className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <label className="block text-[11px] font-medium text-[#57534E] mb-1">Maks. cijena (KM)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={maxPriceFilter}
+                      onChange={(e) => setMaxPriceFilter(e.target.value)}
+                      placeholder="npr. 50"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E2DA] text-xs"
+                    />
+                  </div>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSizeFilter('');
+                        setConditionFilter('Sve');
+                        setCityFilter('');
+                        setMaxPriceFilter('');
+                      }}
+                      className="px-3 py-2 rounded-xl border border-[#E7E2DA] bg-white text-xs text-[#57534E] hover:text-[#1C1917]"
+                      title="Očisti filtere"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </header>
 
@@ -803,7 +950,7 @@ export default function App() {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
         {view === 'home' && (
           <>
-            {!normalizedQuery && (
+            {!normalizedQuery && !hasActiveFilters && (
               <div className="rounded-3xl bg-[#EFE9E0] p-6 sm:p-10 mb-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 border border-[#E2D9CC]">
                 <div className="max-w-xl">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/80 text-[11px] font-medium tracking-wider uppercase text-[#57534E] mb-4">
@@ -934,14 +1081,24 @@ export default function App() {
               <div className="text-center py-20 bg-white rounded-3xl border border-[#E7E2DA]">
                 <ShoppingBag className="w-10 h-10 text-[#A8A29E] mx-auto mb-3" />
                 <p className="text-base font-medium text-[#1C1917]">
-                  {normalizedQuery ? 'Nema pronađenih oglasa za ovaj pojam' : 'Još nema oglasa u ovoj kategoriji'}
+                  {normalizedQuery || hasActiveFilters
+                    ? 'Nema pronađenih oglasa za odabrane kriterije'
+                    : 'Još nema oglasa u ovoj kategoriji'}
                 </p>
                 <p className="text-sm text-[#78716C] mt-1 mb-5">
-                  {normalizedQuery
-                    ? 'Probaj pretražiti drugi pojam ili pogledaj pronađene korisnike iznad.'
+                  {normalizedQuery || hasActiveFilters
+                    ? 'Probaj promijeniti ili poništiti filtere ili pogledaj pronađene korisnike iznad.'
                     : 'Budi prva koja će objaviti artikal na ILERA platformi!'}
                 </p>
-                {!normalizedQuery && (
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium"
+                  >
+                    Poništi filtere
+                  </button>
+                ) : !normalizedQuery && (
                   <button
                     onClick={() => (session ? setView('sell') : openAuthView('login'))}
                     className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium"
@@ -1071,10 +1228,10 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="flex-1 p-5 overflow-y-auto space-y-3 max-h-[360px]">
+                  <div className="flex-1 p-5 overflow-y-auto space-y-3 max-h-[340px]">
                     {activeThreadMessages.length === 0 ? (
                       <div className="text-center text-xs text-[#78716C] py-10">
-                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong>.
+                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong> ili odaberi brzi upit ispod.
                       </div>
                     ) : (
                       activeThreadMessages.map((msg) => {
@@ -1096,8 +1253,22 @@ export default function App() {
                     )}
                   </div>
 
-                  <form onSubmit={handleSendMessage} className="p-4 bg-white border-t border-[#EFECE6] flex gap-2">
+                  <div className="px-4 pt-2.5 bg-white border-t border-[#EFECE6] flex flex-wrap gap-1.5">
+                    {QUICK_REPLIES.map((reply) => (
+                      <button
+                        key={reply}
+                        type="button"
+                        onClick={() => applyQuickReply(reply)}
+                        className="px-3 py-1 rounded-full bg-[#FAF8F5] border border-[#E7E2DA] text-[11px] text-[#57534E] hover:border-[#1C1917] hover:text-[#1C1917] transition"
+                      >
+                        {reply}
+                      </button>
+                    ))}
+                  </div>
+
+                  <form onSubmit={handleSendMessage} className="p-4 pt-2.5 bg-white flex gap-2">
                     <input
+                      ref={messageInputRef}
                       type="text"
                       value={newMessage}
                       onChange={(e) => setNewMessage(e.target.value)}
