@@ -28,6 +28,25 @@ const QUICK_REPLIES = [
 ];
 const CHAT_IMAGE_PREFIX = '[SLIKA]';
 const CHAT_OFFER_PREFIX = '[PONUDA]';
+const LOCAL_FAVORITES_KEY = 'ilera_favorites_v1';
+
+function readLocalFavorites() {
+  try {
+    const raw = localStorage.getItem(LOCAL_FAVORITES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalFavorites(ids) {
+  try {
+    localStorage.setItem(LOCAL_FAVORITES_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function isImageMessage(content) {
   return typeof content === 'string' && content.startsWith(CHAT_IMAGE_PREFIX);
@@ -135,7 +154,7 @@ export default function App() {
   const [hideSold, setHideSold] = useState(false);
 
   const [selectedProduct, setSelectedProduct] = useState(null);
-  const [favorites, setFavorites] = useState([]);
+  const [favorites, setFavorites] = useState(() => readLocalFavorites());
 
   const [messages, setMessages] = useState([]);
   const [activeChat, setActiveChat] = useState(null);
@@ -199,6 +218,7 @@ export default function App() {
       if (session) {
         fetchProfile(session.user.id);
         fetchMessages(session.user.id);
+        fetchFavoritesFromDb(session.user.id);
       }
     });
 
@@ -214,9 +234,11 @@ export default function App() {
       if (session) {
         fetchProfile(session.user.id);
         fetchMessages(session.user.id);
+        fetchFavoritesFromDb(session.user.id);
       } else {
         setProfile(null);
         setMessages([]);
+        setFavorites(readLocalFavorites());
       }
     });
 
@@ -278,6 +300,21 @@ export default function App() {
     };
   }, [searchQuery]);
 
+  async function fetchFavoritesFromDb(userId) {
+    const { data, error } = await supabase
+      .from('favorites')
+      .select('product_id')
+      .eq('user_id', userId);
+
+    if (!error && Array.isArray(data)) {
+      const dbIds = data.map(row => row.product_id).filter(Boolean);
+      const localIds = readLocalFavorites();
+      const merged = Array.from(new Set([...dbIds, ...localIds]));
+      setFavorites(merged);
+      writeLocalFavorites(merged);
+    }
+  }
+
   async function fetchPublicProfiles() {
     const { data } = await supabase
       .from('profiles')
@@ -304,7 +341,15 @@ export default function App() {
       .select('*, profiles(full_name, username, avatar_url, city, is_founder, founder_number)')
       .order('created_at', { ascending: false });
 
-    if (!error && data) setProducts(data);
+    if (!error && data) {
+      setProducts(data);
+      const existingIds = new Set(data.map(p => p.id));
+      setFavorites(prev => {
+        const cleaned = prev.filter(id => existingIds.has(id));
+        writeLocalFavorites(cleaned);
+        return cleaned;
+      });
+    }
     setLoading(false);
   }
 
@@ -698,6 +743,11 @@ export default function App() {
   async function handleDeleteProduct(productId) {
     if (!window.confirm('Jesi li sigurna da želiš obrisati ovaj oglas?')) return;
     await supabase.from('products').delete().eq('id', productId);
+    setFavorites(prev => {
+      const next = prev.filter(id => id !== productId);
+      writeLocalFavorites(next);
+      return next;
+    });
     await fetchProducts();
   }
 
@@ -871,8 +921,28 @@ export default function App() {
     }
   }
 
-  function toggleFavorite(id) {
-    setFavorites(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]);
+  async function toggleFavorite(id) {
+    const alreadySaved = favorites.includes(id);
+    const nextFavorites = alreadySaved
+      ? favorites.filter(item => item !== id)
+      : [...favorites, id];
+
+    setFavorites(nextFavorites);
+    writeLocalFavorites(nextFavorites);
+
+    if (session?.user?.id) {
+      if (alreadySaved) {
+        await supabase
+          .from('favorites')
+          .delete()
+          .eq('user_id', session.user.id)
+          .eq('product_id', id);
+      } else {
+        await supabase
+          .from('favorites')
+          .upsert({ user_id: session.user.id, product_id: id }, { onConflict: 'user_id,product_id' });
+      }
+    }
   }
 
   const enrichedProducts = products.map(p => ({
@@ -887,8 +957,11 @@ export default function App() {
 
   const filteredProducts = enrichedProducts
     .filter(p => {
-      if (hideSold && getItemStatus(p.id) === 'Prodano') return false;
-      if (onlyFavorites && !favorites.includes(p.id)) return false;
+      if (onlyFavorites) {
+        if (!favorites.includes(p.id)) return false;
+      } else if (hideSold && getItemStatus(p.id) === 'Prodano') {
+        return false;
+      }
 
       const matchesCat = selectedCategory === 'Sve' || p.category === selectedCategory;
       if (!matchesCat) return false;
