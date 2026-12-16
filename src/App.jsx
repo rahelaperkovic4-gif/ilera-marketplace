@@ -64,6 +64,7 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [products, setProducts] = useState([]);
+  const [publicProfiles, setPublicProfiles] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const [searchedUsers, setSearchedUsers] = useState([]);
@@ -141,6 +142,7 @@ export default function App() {
       }
     });
 
+    fetchPublicProfiles();
     fetchProducts();
     return () => subscription.unsubscribe();
   }, []);
@@ -180,6 +182,13 @@ export default function App() {
     };
   }, [searchQuery]);
 
+  async function fetchPublicProfiles() {
+    const { data } = await supabase
+      .from('profiles')
+      .select('id, full_name, username, avatar_url, city, is_founder, founder_number');
+    if (data) setPublicProfiles(data);
+  }
+
   async function fetchProfile(userId) {
     const { data } = await supabase.from('profiles').select('*').eq('id', userId).single();
     if (data) {
@@ -206,16 +215,16 @@ export default function App() {
   async function fetchMessages(userId) {
     const { data, error } = await supabase
       .from('messages')
-      .select(`
-        *,
-        products(id, title, price, image_url),
-        sender:profiles!messages_sender_id_fkey(id, full_name, username, avatar_url),
-        receiver:profiles!messages_receiver_id_fkey(id, full_name, username, avatar_url)
-      `)
-      .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
-      .order('created_at', { ascending: true });
+      .select('*')
+      .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`);
 
-    if (!error && data) setMessages(data);
+    if (!error && data) {
+      const sorted = [...data].sort((a, b) => {
+        if (!a.created_at || !b.created_at) return 0;
+        return new Date(a.created_at) - new Date(b.created_at);
+      });
+      setMessages(sorted);
+    }
   }
 
   function cleanUsername(val) {
@@ -306,6 +315,7 @@ export default function App() {
         setAvatarFile(null);
         setAvatarPreview('');
         await fetchProfile(data.user.id);
+        await fetchPublicProfiles();
         setView('home');
       }
     } else if (authMode === 'login') {
@@ -402,6 +412,7 @@ export default function App() {
 
       setEditAvatarFile(null);
       await fetchProfile(session.user.id);
+      await fetchPublicProfiles();
       await fetchProducts();
       setEditingProfile(false);
       setProfileMsg('Profil je uspješno spremljen!');
@@ -542,18 +553,26 @@ export default function App() {
     if (!newMessage.trim() || !activeChat || !session) return;
     setSendingMsg(true);
 
-    const isRealProductId = typeof activeChat.product?.id === 'number' ||
+    const isRealProductId =
+      typeof activeChat.product?.id === 'number' ||
       (typeof activeChat.product?.id === 'string' && !activeChat.product.id.startsWith('user-'));
 
-    const { error } = await supabase.from('messages').insert({
-      product_id: isRealProductId ? activeChat.product.id : null,
-      sender_id: session.user.id,
-      receiver_id: activeChat.otherUserId,
-      content: newMessage.trim()
-    });
+    const { data: inserted, error } = await supabase
+      .from('messages')
+      .insert({
+        product_id: isRealProductId ? activeChat.product.id : null,
+        sender_id: session.user.id,
+        receiver_id: activeChat.otherUserId,
+        content: newMessage.trim()
+      })
+      .select('*')
+      .single();
 
     if (!error) {
       setNewMessage('');
+      if (inserted) {
+        setMessages(prev => [...prev, inserted]);
+      }
       await fetchMessages(session.user.id);
     } else {
       alert('Greška pri slanju poruke: ' + error.message);
@@ -583,22 +602,31 @@ export default function App() {
 
   const conversations = [];
   if (session) {
+    const profileMap = new Map(publicProfiles.map(pr => [pr.id, pr]));
+    const productMap = new Map(products.map(pr => [pr.id, pr]));
     const map = new Map();
+
     messages.forEach(msg => {
-      const otherUser = msg.sender_id === session.user.id ? msg.receiver : msg.sender;
-      if (!otherUser) return;
-      const productRef = msg.products || {
-        id: `user-${otherUser.id}`,
+      const otherUserId = msg.sender_id === session.user.id ? msg.receiver_id : msg.sender_id;
+      if (!otherUserId) return;
+      const otherProfile = profileMap.get(otherUserId);
+      const linkedProduct = msg.product_id ? productMap.get(msg.product_id) : null;
+
+      const productRef = linkedProduct || {
+        id: `user-${otherUserId}`,
         title: 'Direktna poruka',
         price: ''
       };
-      const key = `${productRef.id}_${otherUser.id}`;
+
+      const key = `${productRef.id}_${otherUserId}`;
       map.set(key, {
         key,
         product: productRef,
-        otherUserId: otherUser.id,
-        otherUserName: otherUser.username ? `@${otherUser.username}` : otherUser.full_name || 'ILERA član',
-        otherUserAvatar: otherUser.avatar_url || null,
+        otherUserId,
+        otherUserName: otherProfile?.username
+          ? `@${otherProfile.username}`
+          : otherProfile?.full_name || 'ILERA član',
+        otherUserAvatar: otherProfile?.avatar_url || null,
         lastMessage: msg.content,
         lastTime: msg.created_at
       });
