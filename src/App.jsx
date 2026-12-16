@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   Search, Plus, Heart, User, LogOut, Camera, MapPin,
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
-  MessageCircle, Send, Trash2, Award
+  MessageCircle, Send, Trash2, Award, AtSign, Edit3
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -25,6 +25,38 @@ function FounderBadge({ founderNumber, compact = false }) {
       <Award className={compact ? 'w-3 h-3 text-[#B68B40]' : 'w-3.5 h-3.5 text-[#B68B40]'} />
       <span>Osnivač{founderNumber ? ` #${founderNumber}` : ''}</span>
     </span>
+  );
+}
+
+function Avatar({ url, name, size = 'md' }) {
+  const sizes = {
+    sm: 'w-8 h-8 text-xs',
+    md: 'w-11 h-11 text-sm',
+    lg: 'w-20 h-20 text-xl'
+  };
+  const initials = (name || 'I')
+    .split(' ')
+    .map(n => n[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 2);
+
+  if (url) {
+    return (
+      <img
+        src={url}
+        alt={name || 'Profil'}
+        className={`${sizes[size]} rounded-full object-cover border border-[#E2D9CC] shrink-0 bg-[#F5F2EB]`}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${sizes[size]} rounded-full bg-[#EFE9E0] border border-[#D6CFC5] text-[#8C6D46] font-serif font-semibold flex items-center justify-center shrink-0`}
+    >
+      {initials}
+    </div>
   );
 }
 
@@ -50,10 +82,22 @@ export default function App() {
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
   const [city, setCity] = useState('');
+  const [avatarFile, setAvatarFile] = useState(null);
+  const [avatarPreview, setAvatarPreview] = useState('');
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [editFullName, setEditFullName] = useState('');
+  const [editUsername, setEditUsername] = useState('');
+  const [editCity, setEditCity] = useState('');
+  const [editAvatarFile, setEditAvatarFile] = useState(null);
+  const [editAvatarPreview, setEditAvatarPreview] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileMsg, setProfileMsg] = useState('');
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -103,6 +147,10 @@ export default function App() {
     if (data) {
       setProfile(data);
       setItemCity(data.city || '');
+      setEditFullName(data.full_name || '');
+      setEditUsername(data.username || '');
+      setEditCity(data.city || '');
+      setEditAvatarPreview(data.avatar_url || '');
     }
   }
 
@@ -110,7 +158,7 @@ export default function App() {
     setLoading(true);
     const { data, error } = await supabase
       .from('products')
-      .select('*, profiles(full_name, city, is_founder, founder_number)')
+      .select('*, profiles(full_name, username, avatar_url, city, is_founder, founder_number)')
       .order('created_at', { ascending: false });
 
     if (!error && data) setProducts(data);
@@ -123,13 +171,34 @@ export default function App() {
       .select(`
         *,
         products(id, title, price, image_url),
-        sender:profiles!messages_sender_id_fkey(id, full_name),
-        receiver:profiles!messages_receiver_id_fkey(id, full_name)
+        sender:profiles!messages_sender_id_fkey(id, full_name, username, avatar_url),
+        receiver:profiles!messages_receiver_id_fkey(id, full_name, username, avatar_url)
       `)
       .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
       .order('created_at', { ascending: true });
 
     if (!error && data) setMessages(data);
+  }
+
+  function cleanUsername(val) {
+    return val.toLowerCase().replace(/[^a-z0-9._]/g, '');
+  }
+
+  async function uploadAvatarFile(userId, file) {
+    const fileExt = file.name.split('.').pop();
+    const fileName = `${userId}-${Date.now()}.${fileExt}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('avatars')
+      .upload(fileName, file, { upsert: true });
+
+    if (uploadError) throw uploadError;
+
+    const { data: { publicUrl } } = supabase.storage
+      .from('avatars')
+      .getPublicUrl(fileName);
+
+    return publicUrl;
   }
 
   function openAuthView(mode = 'login') {
@@ -151,6 +220,26 @@ export default function App() {
         setAuthLoading(false);
         return;
       }
+
+      const formattedUsername = cleanUsername(username);
+      if (formattedUsername.length < 3) {
+        setAuthError('Korisničko ime mora imati najmanje 3 znaka (slova, brojevi, točka ili donja crta).');
+        setAuthLoading(false);
+        return;
+      }
+
+      const { data: existingUser } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('username', formattedUsername)
+        .maybeSingle();
+
+      if (existingUser) {
+        setAuthError('To korisničko ime je već zauzeto. Odaberi neko drugo.');
+        setAuthLoading(false);
+        return;
+      }
+
       const { data, error } = await supabase.auth.signUp({ email, password });
       if (error) {
         if (error.message.includes('already registered')) {
@@ -159,11 +248,25 @@ export default function App() {
           setAuthError('Greška pri registraciji. Provjeri podatke i pokušaj ponovno.');
         }
       } else if (data.user) {
+        let uploadedAvatarUrl = null;
+        if (avatarFile) {
+          try {
+            uploadedAvatarUrl = await uploadAvatarFile(data.user.id, avatarFile);
+          } catch (uploadErr) {
+            console.error('Avatar upload greška:', uploadErr);
+          }
+        }
+
         await supabase.from('profiles').upsert({
           id: data.user.id,
-          full_name: fullName || email.split('@')[0],
+          full_name: fullName || formattedUsername,
+          username: formattedUsername,
+          avatar_url: uploadedAvatarUrl,
           city: city || 'Bosna i Hercegovina'
         });
+
+        setAvatarFile(null);
+        setAvatarPreview('');
         await fetchProfile(data.user.id);
         setView('home');
       }
@@ -215,6 +318,60 @@ export default function App() {
     }
 
     setAuthLoading(false);
+  }
+
+  async function handleSaveProfile(e) {
+    e.preventDefault();
+    if (!session) return;
+    setSavingProfile(true);
+    setProfileMsg('');
+
+    try {
+      const formattedUsername = cleanUsername(editUsername);
+      if (formattedUsername.length < 3) {
+        setProfileMsg('Greška: Korisničko ime mora imati najmanje 3 znaka.');
+        setSavingProfile(false);
+        return;
+      }
+
+      const { data: existingUser } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('username', formattedUsername)
+        .neq('id', session.user.id)
+        .maybeSingle();
+
+      if (existingUser) {
+        setProfileMsg('Greška: To korisničko ime je već zauzeto.');
+        setSavingProfile(false);
+        return;
+      }
+
+      let avatarUrl = profile?.avatar_url || null;
+      if (editAvatarFile) {
+        avatarUrl = await uploadAvatarFile(session.user.id, editAvatarFile);
+      }
+
+      const { error } = await supabase.from('profiles').upsert({
+        id: session.user.id,
+        full_name: editFullName || formattedUsername,
+        username: formattedUsername,
+        city: editCity || 'Bosna i Hercegovina',
+        avatar_url: avatarUrl
+      });
+
+      if (error) throw error;
+
+      setEditAvatarFile(null);
+      await fetchProfile(session.user.id);
+      await fetchProducts();
+      setEditingProfile(false);
+      setProfileMsg('Profil je uspješno spremljen!');
+    } catch (err) {
+      setProfileMsg('Greška pri spremanju: ' + err.message);
+    } finally {
+      setSavingProfile(false);
+    }
   }
 
   async function handleLogout() {
@@ -303,7 +460,10 @@ export default function App() {
     setActiveChat({
       product,
       otherUserId: product.seller_id,
-      otherUserName: product.profiles?.full_name || 'ILERA član'
+      otherUserName: product.profiles?.username
+        ? `@${product.profiles.username}`
+        : product.profiles?.full_name || 'ILERA član',
+      otherUserAvatar: product.profiles?.avatar_url || null
     });
     setSelectedProduct(null);
     setView('messages');
@@ -340,7 +500,8 @@ export default function App() {
     const matchesSearch =
       p.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.brand?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.city?.toLowerCase().includes(searchQuery.toLowerCase());
+      p.city?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.profiles?.username?.toLowerCase().includes(searchQuery.toLowerCase());
     return matchesCat && matchesSearch;
   });
 
@@ -357,7 +518,8 @@ export default function App() {
         key,
         product: msg.products,
         otherUserId: otherUser.id,
-        otherUserName: otherUser.full_name || 'ILERA član',
+        otherUserName: otherUser.username ? `@${otherUser.username}` : otherUser.full_name || 'ILERA član',
+        otherUserAvatar: otherUser.avatar_url || null,
         lastMessage: msg.content,
         lastTime: msg.created_at
       });
@@ -393,7 +555,7 @@ export default function App() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Pretraži brendove, odjeću, gradove..."
+              placeholder="Pretraži brendove, odjeću, korisnike..."
               className="w-full pl-11 pr-4 py-2.5 bg-white border border-[#E7E2DA] rounded-full text-sm focus:outline-none focus:border-[#1C1917]"
             />
           </div>
@@ -421,15 +583,26 @@ export default function App() {
                   <MessageCircle className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => setView('profile')}
-                  className={`p-2.5 rounded-full border transition ${
+                  onClick={() => { setEditingProfile(false); setProfileMsg(''); setView('profile'); }}
+                  className={`rounded-full border transition flex items-center gap-2 ${
+                    profile?.avatar_url ? 'p-0.5 pr-3' : 'p-2.5'
+                  } ${
                     view === 'profile'
                       ? 'bg-[#1C1917] text-white border-[#1C1917]'
                       : 'bg-white border-[#E7E2DA] hover:border-[#1C1917]'
                   }`}
                   title="Moj profil"
                 >
-                  <User className="w-4 h-4" />
+                  {profile?.avatar_url ? (
+                    <>
+                      <Avatar url={profile.avatar_url} name={profile.full_name} size="sm" />
+                      <span className="hidden sm:inline text-xs font-medium">
+                        {profile.username ? `@${profile.username}` : 'Profil'}
+                      </span>
+                    </>
+                  ) : (
+                    <User className="w-4 h-4" />
+                  )}
                 </button>
                 <button
                   onClick={handleLogout}
@@ -458,7 +631,7 @@ export default function App() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Pretraži artikle, brendove, grad..."
+              placeholder="Pretraži artikle, brendove, korisnike..."
               className="w-full pl-10 pr-4 py-2 bg-white border border-[#E7E2DA] rounded-full text-sm focus:outline-none"
             />
           </div>
@@ -590,9 +763,18 @@ export default function App() {
                         </div>
                         <h3 className="text-sm font-medium text-[#292524] line-clamp-1 mt-1">{item.title}</h3>
                       </div>
-                      <div className="flex items-center gap-1 text-[11px] text-[#78716C] mt-3 pt-2.5 border-t border-[#F5F2EB]">
-                        <MapPin className="w-3 h-3" />
-                        <span>{item.city || 'BiH'}</span>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#78716C] mt-3 pt-2.5 border-t border-[#F5F2EB]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Avatar
+                            url={item.profiles?.avatar_url}
+                            name={item.profiles?.username || item.profiles?.full_name}
+                            size="sm"
+                          />
+                          <span className="truncate font-medium text-[#57534E]">
+                            {item.profiles?.username ? `@${item.profiles.username}` : item.profiles?.full_name || 'Član'}
+                          </span>
+                        </div>
+                        <span className="shrink-0">{item.city || 'BiH'}</span>
                       </div>
                     </div>
                   </div>
@@ -628,11 +810,7 @@ export default function App() {
                           : ''
                       }`}
                     >
-                      <img
-                        src={conv.product.image_url}
-                        alt={conv.product.title}
-                        className="w-12 h-14 rounded-lg object-cover bg-[#F5F2EB] shrink-0"
-                      />
+                      <Avatar url={conv.otherUserAvatar} name={conv.otherUserName} size="md" />
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold text-[#1C1917] truncate">{conv.otherUserName}</p>
                         <p className="text-xs text-[#8C6D46] truncate">{conv.product.title} • {conv.product.price} KM</p>
@@ -649,11 +827,7 @@ export default function App() {
                 <>
                   <div className="p-4 bg-white border-b border-[#EFECE6] flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <img
-                        src={activeChat.product.image_url}
-                        alt={activeChat.product.title}
-                        className="w-11 h-12 rounded-lg object-cover"
-                      />
+                      <Avatar url={activeChat.otherUserAvatar} name={activeChat.otherUserName} size="md" />
                       <div>
                         <p className="text-sm font-semibold">{activeChat.otherUserName}</p>
                         <p className="text-xs text-[#78716C]">
@@ -864,7 +1038,7 @@ export default function App() {
               {authMode === 'reset' && 'Postavi novu lozinku'}
             </h2>
             <p className="text-xs text-center text-[#78716C] mb-6">
-              {authMode === 'signup' && 'Pridruži se zajednici i prodaj svoju odjeću besplatno.'}
+              {authMode === 'signup' && 'Odaberi svoje korisničko ime i fotografiju profila.'}
               {authMode === 'login' && 'Prijavi se za objavu i kupovinu artikala.'}
               {authMode === 'forgot' && 'Upiši svoj e-mail i poslat ćemo ti link na Gmail za postavljanje nove lozinke.'}
               {authMode === 'reset' && 'Upiši novu lozinku koju želiš koristiti za svoj ILERA račun.'}
@@ -885,6 +1059,48 @@ export default function App() {
             <form onSubmit={handleAuth} className="space-y-4">
               {authMode === 'signup' && (
                 <>
+                  <div className="flex flex-col items-center mb-2">
+                    <label className="relative cursor-pointer group">
+                      {avatarPreview ? (
+                        <img
+                          src={avatarPreview}
+                          alt="Profilna slika"
+                          className="w-20 h-20 rounded-full object-cover border-2 border-[#C9A45C]"
+                        />
+                      ) : (
+                        <div className="w-20 h-20 rounded-full bg-[#FAF8F5] border-2 border-dashed border-[#D6CFC5] group-hover:border-[#1C1917] flex flex-col items-center justify-center transition">
+                          <Camera className="w-5 h-5 text-[#78716C]" />
+                          <span className="text-[10px] text-[#78716C] mt-1">Slika</span>
+                        </div>
+                      )}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => {
+                          const file = e.target.files[0];
+                          if (file) {
+                            setAvatarFile(file);
+                            setAvatarPreview(URL.createObjectURL(file));
+                          }
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                    <span className="text-[11px] text-[#78716C] mt-1.5">Dodaj profilnu fotografiju (opcionalno)</span>
+                  </div>
+
+                  <div className="relative">
+                    <AtSign className="w-4 h-4 text-[#78716C] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      required
+                      value={username}
+                      onChange={(e) => setUsername(cleanUsername(e.target.value))}
+                      placeholder="Korisničko ime (npr. ana.sarajevo)"
+                      className="w-full pl-9 pr-4 py-3 rounded-xl border border-[#E7E2DA] text-sm"
+                    />
+                  </div>
+
                   <input
                     type="text"
                     required
@@ -999,28 +1215,168 @@ export default function App() {
         {/* PROFILE VIEW */}
         {view === 'profile' && session && (
           <div className="max-w-4xl mx-auto">
-            <div className="bg-white p-6 rounded-3xl border border-[#E7E2DA] mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 className="text-2xl font-serif font-medium">{profile?.full_name || session.user.email}</h2>
-                  {profile?.is_founder && <FounderBadge founderNumber={profile.founder_number} />}
-                </div>
-                <p className="text-sm text-[#78716C] flex items-center gap-1 mt-1">
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>{profile?.city || 'Bosna i Hercegovina'}</span>
-                </p>
-                {!profile?.is_founder && myProducts.length < 3 && (
-                  <p className="text-xs text-[#8C6832] bg-[#F9F3E6] border border-[#E5D3AD] rounded-xl px-3 py-1.5 mt-3 inline-block">
-                    Objavi još <strong>{3 - myProducts.length}</strong> {3 - myProducts.length === 1 ? 'artikal' : 'artikla'} i osvoji trajni zlatni bedž osnivača (za prvih 50 prodavača)!
-                  </p>
-                )}
-              </div>
-              <button
-                onClick={() => setView('sell')}
-                className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium shrink-0 self-start sm:self-center"
+            {profileMsg && (
+              <div
+                className={`p-3 mb-4 rounded-2xl text-xs border ${
+                  profileMsg.startsWith('Greška')
+                    ? 'bg-red-50 border-red-200 text-red-600'
+                    : 'bg-green-50 border-green-200 text-green-700'
+                }`}
               >
-                + Novi oglas
-              </button>
+                {profileMsg}
+              </div>
+            )}
+
+            <div className="bg-white p-6 rounded-3xl border border-[#E7E2DA] mb-8">
+              {!editingProfile ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <Avatar
+                      url={profile?.avatar_url}
+                      name={profile?.full_name || session.user.email}
+                      size="lg"
+                    />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <h2 className="text-2xl font-serif font-medium">
+                          {profile?.full_name || session.user.email}
+                        </h2>
+                        {profile?.is_founder && <FounderBadge founderNumber={profile.founder_number} />}
+                      </div>
+                      {profile?.username && (
+                        <p className="text-sm font-medium text-[#8C6D46] mt-0.5">@{profile.username}</p>
+                      )}
+                      <p className="text-sm text-[#78716C] flex items-center gap-1 mt-1">
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>{profile?.city || 'Bosna i Hercegovina'}</span>
+                      </p>
+                      {!profile?.is_founder && myProducts.length < 3 && (
+                        <p className="text-xs text-[#8C6832] bg-[#F9F3E6] border border-[#E5D3AD] rounded-xl px-3 py-1.5 mt-3 inline-block">
+                          Objavi još <strong>{3 - myProducts.length}</strong> {3 - myProducts.length === 1 ? 'artikal' : 'artikla'} i osvoji trajni zlatni bedž osnivača (za prvih 50 prodavača)!
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+                    <button
+                      onClick={() => {
+                        setEditFullName(profile?.full_name || '');
+                        setEditUsername(profile?.username || '');
+                        setEditCity(profile?.city || '');
+                        setEditAvatarPreview(profile?.avatar_url || '');
+                        setEditAvatarFile(null);
+                        setEditingProfile(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 bg-[#FAF8F5] border border-[#E7E2DA] text-[#1C1917] px-4 py-2.5 rounded-full text-xs font-medium hover:border-[#1C1917] transition"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Uredi profil</span>
+                    </button>
+                    <button
+                      onClick={() => setView('sell')}
+                      className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium"
+                    >
+                      + Novi oglas
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleSaveProfile} className="space-y-4">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-lg font-serif font-medium">Uredi profil</h3>
+                    <button
+                      type="button"
+                      onClick={() => setEditingProfile(false)}
+                      className="p-1.5 rounded-full hover:bg-[#F5F2EB]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-4">
+                    <label className="relative cursor-pointer group">
+                      <Avatar
+                        url={editAvatarPreview}
+                        name={editFullName || session.user.email}
+                        size="lg"
+                      />
+                      <span className="absolute bottom-0 right-0 p-1.5 rounded-full bg-[#1C1917] text-white shadow">
+                        <Camera className="w-3.5 h-3.5" />
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => {
+                          const file = e.target.files[0];
+                          if (file) {
+                            setEditAvatarFile(file);
+                            setEditAvatarPreview(URL.createObjectURL(file));
+                          }
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                    <div className="text-xs text-[#78716C]">
+                      <p className="font-medium text-[#1C1917]">Profilna fotografija</p>
+                      <p>Klikni na krug lijevo za promjenu slike.</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs text-[#57534E] mb-1">Korisničko ime *</label>
+                      <div className="relative">
+                        <AtSign className="w-3.5 h-3.5 text-[#78716C] absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          required
+                          value={editUsername}
+                          onChange={(e) => setEditUsername(cleanUsername(e.target.value))}
+                          placeholder="korisnicko.ime"
+                          className="w-full pl-8 pr-3 py-2.5 rounded-xl border border-[#E7E2DA] text-sm"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#57534E] mb-1">Ime i prezime *</label>
+                      <input
+                        type="text"
+                        required
+                        value={editFullName}
+                        onChange={(e) => setEditFullName(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E2DA] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#57534E] mb-1">Grad</label>
+                      <input
+                        type="text"
+                        value={editCity}
+                        onChange={(e) => setEditCity(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#E7E2DA] text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingProfile(false)}
+                      className="px-4 py-2 rounded-full border border-[#E7E2DA] text-xs font-medium"
+                    >
+                      Odustani
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingProfile}
+                      className="px-5 py-2 rounded-full bg-[#1C1917] text-white text-xs font-medium disabled:opacity-50"
+                    >
+                      {savingProfile ? 'Spremanje...' : 'Spremi promjene'}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
 
             <h3 className="text-lg font-serif font-medium mb-4">Moji objavljeni oglasi</h3>
@@ -1079,13 +1435,25 @@ export default function App() {
               </div>
 
               <div className="mt-6 pt-4 border-t border-[#EFECE6]">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[#78716C] mb-3">
-                  <span>
-                    Prodavač: <strong className="text-[#1C1917]">{selectedProduct.profiles?.full_name || 'ILERA član'}</strong> ({selectedProduct.city})
-                  </span>
-                  {selectedProduct.profiles?.is_founder && (
-                    <FounderBadge founderNumber={selectedProduct.profiles.founder_number} compact />
-                  )}
+                <div className="flex items-center gap-3 mb-3">
+                  <Avatar
+                    url={selectedProduct.profiles?.avatar_url}
+                    name={selectedProduct.profiles?.username || selectedProduct.profiles?.full_name}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <strong className="text-sm text-[#1C1917] truncate">
+                        {selectedProduct.profiles?.username
+                          ? `@${selectedProduct.profiles.username}`
+                          : selectedProduct.profiles?.full_name || 'ILERA član'}
+                      </strong>
+                      {selectedProduct.profiles?.is_founder && (
+                        <FounderBadge founderNumber={selectedProduct.profiles.founder_number} compact />
+                      )}
+                    </div>
+                    <p className="text-xs text-[#78716C]">{selectedProduct.city}</p>
+                  </div>
                 </div>
                 <button
                   onClick={() => startChatWithSeller(selectedProduct)}
