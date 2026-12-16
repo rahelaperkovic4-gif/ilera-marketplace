@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   Search, Plus, Heart, User, LogOut, Camera, MapPin,
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
-  MessageCircle, Send, Trash2
+  MessageCircle, Send, Trash2, Award
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -13,6 +13,20 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const CATEGORIES = ['Sve', 'Žene', 'Muškarci', 'Djeca', 'Obuća', 'Torbe i dodaci', 'Dom i ostalo'];
 const CONDITIONS = ['Novo s etiketom', 'Novo bez etikete', 'Vrlo dobro', 'Dobro'];
+
+function FounderBadge({ founderNumber, compact = false }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full font-medium bg-gradient-to-r from-[#F9F3E6] to-[#F1E4C8] text-[#8C6832] border border-[#C9A45C] shadow-xs ${
+        compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-xs'
+      }`}
+      title="Jedan od prvih 50 prodavača na ILERA platformi"
+    >
+      <Award className={compact ? 'w-3 h-3 text-[#B68B40]' : 'w-3.5 h-3.5 text-[#B68B40]'} />
+      <span>Osnivač{founderNumber ? ` #${founderNumber}` : ''}</span>
+    </span>
+  );
+}
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -96,7 +110,7 @@ export default function App() {
     setLoading(true);
     const { data, error } = await supabase
       .from('products')
-      .select('*, profiles(full_name, city)')
+      .select('*, profiles(full_name, city, is_founder, founder_number)')
       .order('created_at', { ascending: false });
 
     if (!error && data) setProducts(data);
@@ -150,6 +164,7 @@ export default function App() {
           full_name: fullName || email.split('@')[0],
           city: city || 'Bosna i Hercegovina'
         });
+        await fetchProfile(data.user.id);
         setView('home');
       }
     } else if (authMode === 'login') {
@@ -261,6 +276,7 @@ export default function App() {
       setImageFile(null);
       setImagePreview('');
       await fetchProducts();
+      await fetchProfile(session.user.id);
       setView('home');
     } catch (err) {
       alert('Greška pri objavi oglasa: ' + err.message);
@@ -327,6 +343,8 @@ export default function App() {
       p.city?.toLowerCase().includes(searchQuery.toLowerCase());
     return matchesCat && matchesSearch;
   });
+
+  const myProducts = session ? products.filter(p => p.seller_id === session.user.id) : [];
 
   const conversations = [];
   if (session) {
@@ -482,13 +500,19 @@ export default function App() {
                 <p className="text-sm sm:text-base text-[#57534E] mb-6">
                   Objavi artikle iz svog ormara u manje od 60 sekundi i dogovori prodaju sigurno putem poruka na stranici — bez dijeljenja broja mobitela.
                 </p>
-                <button
-                  onClick={() => (session ? setView('sell') : openAuthView('login'))}
-                  className="inline-flex items-center gap-2 bg-[#1C1917] text-white px-6 py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
-                >
-                  <span>Objavi prvi oglas</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    onClick={() => (session ? setView('sell') : openAuthView('login'))}
+                    className="inline-flex items-center gap-2 bg-[#1C1917] text-white px-6 py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
+                  >
+                    <span>Objavi prvi oglas</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#F9F3E6] border border-[#C9A45C] text-xs font-medium text-[#8C6832]">
+                    <Award className="w-3.5 h-3.5 text-[#B68B40]" />
+                    <span>Prvih 50 prodavača (3+ artikla) dobiva zlatni bedž osnivača</span>
+                  </span>
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3 w-full md:w-auto text-xs">
                 <div className="bg-white/90 p-4 rounded-2xl border border-[#E7E2DA]">
@@ -541,6 +565,11 @@ export default function App() {
                         alt={item.title}
                         className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                       />
+                      {item.profiles?.is_founder && (
+                        <div className="absolute top-3 left-3">
+                          <FounderBadge compact />
+                        </div>
+                      )}
                       <button
                         onClick={(e) => { e.stopPropagation(); toggleFavorite(item.id); }}
                         className="absolute top-3 right-3 p-2 rounded-full bg-white/90 backdrop-blur text-[#1C1917] hover:scale-110 transition"
@@ -970,17 +999,25 @@ export default function App() {
         {/* PROFILE VIEW */}
         {view === 'profile' && session && (
           <div className="max-w-4xl mx-auto">
-            <div className="bg-white p-6 rounded-3xl border border-[#E7E2DA] mb-8 flex items-center justify-between">
+            <div className="bg-white p-6 rounded-3xl border border-[#E7E2DA] mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h2 className="text-2xl font-serif font-medium">{profile?.full_name || session.user.email}</h2>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-2xl font-serif font-medium">{profile?.full_name || session.user.email}</h2>
+                  {profile?.is_founder && <FounderBadge founderNumber={profile.founder_number} />}
+                </div>
                 <p className="text-sm text-[#78716C] flex items-center gap-1 mt-1">
                   <MapPin className="w-3.5 h-3.5" />
                   <span>{profile?.city || 'Bosna i Hercegovina'}</span>
                 </p>
+                {!profile?.is_founder && myProducts.length < 3 && (
+                  <p className="text-xs text-[#8C6832] bg-[#F9F3E6] border border-[#E5D3AD] rounded-xl px-3 py-1.5 mt-3 inline-block">
+                    Objavi još <strong>{3 - myProducts.length}</strong> {3 - myProducts.length === 1 ? 'artikal' : 'artikla'} i osvoji trajni zlatni bedž osnivača (za prvih 50 prodavača)!
+                  </p>
+                )}
               </div>
               <button
                 onClick={() => setView('sell')}
-                className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium"
+                className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium shrink-0 self-start sm:self-center"
               >
                 + Novi oglas
               </button>
@@ -988,7 +1025,7 @@ export default function App() {
 
             <h3 className="text-lg font-serif font-medium mb-4">Moji objavljeni oglasi</h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-              {products.filter(p => p.seller_id === session.user.id).map(item => (
+              {myProducts.map(item => (
                 <div key={item.id} className="bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] relative group">
                   <img src={item.image_url} alt={item.title} className="w-full aspect-[3/4] object-cover" />
                   <button
@@ -1042,9 +1079,14 @@ export default function App() {
               </div>
 
               <div className="mt-6 pt-4 border-t border-[#EFECE6]">
-                <p className="text-xs text-[#78716C] mb-3">
-                  Prodavač: <strong className="text-[#1C1917]">{selectedProduct.profiles?.full_name || 'ILERA član'}</strong> ({selectedProduct.city})
-                </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#78716C] mb-3">
+                  <span>
+                    Prodavač: <strong className="text-[#1C1917]">{selectedProduct.profiles?.full_name || 'ILERA član'}</strong> ({selectedProduct.city})
+                  </span>
+                  {selectedProduct.profiles?.is_founder && (
+                    <FounderBadge founderNumber={selectedProduct.profiles.founder_number} compact />
+                  )}
+                </div>
                 <button
                   onClick={() => startChatWithSeller(selectedProduct)}
                   className="w-full bg-[#1C1917] text-white py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition flex items-center justify-center gap-2"
