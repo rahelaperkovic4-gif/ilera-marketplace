@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
   Search, Plus, Heart, User, LogOut, Camera, MapPin,
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
-  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users, SlidersHorizontal, ArrowLeft
+  MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users, SlidersHorizontal, ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -13,11 +13,27 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const CATEGORIES = ['Sve', 'Žene', 'Muškarci', 'Djeca', 'Obuća', 'Torbe i dodaci', 'Dom i ostalo'];
 const CONDITIONS = ['Novo s etiketom', 'Novo bez etikete', 'Vrlo dobro', 'Dobro'];
+const ITEM_STATUSES = ['Dostupno', 'Rezervirano', 'Prodano'];
 const QUICK_REPLIES = [
   'Je li još dostupno?',
   'Može li niža cijena?',
   'Koje su mjere artikla?'
 ];
+const CHAT_IMAGE_PREFIX = '[SLIKA]';
+
+function isImageMessage(content) {
+  return typeof content === 'string' && content.startsWith(CHAT_IMAGE_PREFIX);
+}
+
+function getImageMessageUrl(content) {
+  if (!isImageMessage(content)) return '';
+  return content.slice(CHAT_IMAGE_PREFIX.length).trim();
+}
+
+function formatPreviewMessage(content) {
+  if (isImageMessage(content)) return '📷 Fotografija';
+  return content;
+}
 
 function FounderBadge({ founderNumber, compact = false }) {
   return (
@@ -65,12 +81,24 @@ function Avatar({ url, name, size = 'md' }) {
   );
 }
 
+function getProductImages(product) {
+  if (!product) return [];
+  const list = Array.isArray(product.extra_images) && product.extra_images.length > 0
+    ? [product.image_url, ...product.extra_images]
+    : [product.image_url];
+  return list.filter(Boolean);
+}
+
 export default function App() {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [products, setProducts] = useState([]);
   const [publicProfiles, setPublicProfiles] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  const [productStatuses, setProductStatuses] = useState({});
+  const [extraImagesByProduct, setExtraImagesByProduct] = useState({});
+  const [modalImageIndex, setModalImageIndex] = useState(0);
 
   const [searchedUsers, setSearchedUsers] = useState([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
@@ -94,7 +122,9 @@ export default function App() {
   const [activeChat, setActiveChat] = useState(null);
   const [newMessage, setNewMessage] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [uploadingChatImg, setUploadingChatImg] = useState(false);
   const messageInputRef = useRef(null);
+  const chatImageInputRef = useRef(null);
 
   const [authMode, setAuthMode] = useState('login');
   const [email, setEmail] = useState('');
@@ -126,8 +156,8 @@ export default function App() {
   const [brand, setBrand] = useState('');
   const [condition, setCondition] = useState('Vrlo dobro');
   const [itemCity, setItemCity] = useState('');
-  const [imageFile, setImageFile] = useState(null);
-  const [imagePreview, setImagePreview] = useState('');
+  const [imageFiles, setImageFiles] = useState([]);
+  const [imagePreviews, setImagePreviews] = useState([]);
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
@@ -161,6 +191,10 @@ export default function App() {
     fetchProducts();
     return () => subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    setModalImageIndex(0);
+  }, [selectedProduct]);
 
   useEffect(() => {
     const trimmed = searchQuery.trim().replace(/^@+/, '');
@@ -269,6 +303,14 @@ export default function App() {
     setViewedUser(foundFull || userObj);
     setSelectedProduct(null);
     setView('user-profile');
+  }
+
+  function getItemStatus(productId) {
+    return productStatuses[productId] || 'Dostupno';
+  }
+
+  function setItemStatus(productId, status) {
+    setProductStatuses(prev => ({ ...prev, [productId]: status }));
   }
 
   const hasActiveFilters =
@@ -475,59 +517,77 @@ export default function App() {
     setView('home');
   }
 
-  function handleImageChange(e) {
-    const file = e.target.files[0];
-    if (file) {
-      setImageFile(file);
-      setImagePreview(URL.createObjectURL(file));
+  function handleImagesChange(e) {
+    const files = Array.from(e.target.files || []).slice(0, 3);
+    if (files.length > 0) {
+      setImageFiles(files);
+      setImagePreviews(files.map(f => URL.createObjectURL(f)));
     }
   }
 
   async function handleCreateProduct(e) {
     e.preventDefault();
     if (!session) return openAuthView('login');
-    if (!title || !price || !imageFile) {
-      alert('Molimo unesite naziv, cijenu i dodajte fotografiju artikla.');
+    if (!title || !price || imageFiles.length === 0) {
+      alert('Molimo unesite naziv, cijenu i dodajte barem jednu fotografiju artikla.');
       return;
     }
 
     setUploading(true);
     try {
-      const fileExt = imageFile.name.split('.').pop();
-      const fileName = `${session.user.id}-${Date.now()}.${fileExt}`;
+      const uploadedUrls = [];
 
-      const { error: uploadError } = await supabase.storage
-        .from('product-images')
-        .upload(fileName, imageFile);
+      for (let i = 0; i < imageFiles.length; i++) {
+        const file = imageFiles[i];
+        const fileExt = file.name.split('.').pop();
+        const fileName = `${session.user.id}-${Date.now()}-${i}.${fileExt}`;
 
-      if (uploadError) throw uploadError;
+        const { error: uploadError } = await supabase.storage
+          .from('product-images')
+          .upload(fileName, file);
 
-      const { data: { publicUrl } } = supabase.storage
-        .from('product-images')
-        .getPublicUrl(fileName);
+        if (uploadError) throw uploadError;
 
-      const { error: insertError } = await supabase.from('products').insert({
-        seller_id: session.user.id,
-        title,
-        description,
-        price: parseFloat(price),
-        category,
-        size,
-        brand,
-        condition,
-        city: itemCity || profile?.city || 'BiH',
-        image_url: publicUrl
-      });
+        const { data: { publicUrl } } = supabase.storage
+          .from('product-images')
+          .getPublicUrl(fileName);
+
+        uploadedUrls.push(publicUrl);
+      }
+
+      const { data: insertedProduct, error: insertError } = await supabase
+        .from('products')
+        .insert({
+          seller_id: session.user.id,
+          title,
+          description,
+          price: parseFloat(price),
+          category,
+          size,
+          brand,
+          condition,
+          city: itemCity || profile?.city || 'BiH',
+          image_url: uploadedUrls[0]
+        })
+        .select('*')
+        .single();
 
       if (insertError) throw insertError;
+
+      if (insertedProduct && uploadedUrls.length > 1) {
+        setExtraImagesByProduct(prev => ({
+          ...prev,
+          [insertedProduct.id]: uploadedUrls.slice(1)
+        }));
+      }
 
       setTitle('');
       setDescription('');
       setPrice('');
       setSize('');
       setBrand('');
-      setImageFile(null);
-      setImagePreview('');
+      setImageFiles([]);
+      setImagePreviews([]);
       await fetchProducts();
       await fetchProfile(session.user.id);
       setView('home');
@@ -602,10 +662,8 @@ export default function App() {
     }, 20);
   }
 
-  async function handleSendMessage(e) {
-    e.preventDefault();
-    if (!newMessage.trim() || !activeChat || !session) return;
-    setSendingMsg(true);
+  async function persistMessage(rawContent) {
+    if (!activeChat || !session || !rawContent.trim()) return false;
 
     const isRealProductId =
       typeof activeChat.product?.id === 'number' ||
@@ -617,33 +675,75 @@ export default function App() {
         product_id: isRealProductId ? activeChat.product.id : null,
         sender_id: session.user.id,
         receiver_id: activeChat.otherUserId,
-        content: newMessage.trim()
+        content: rawContent.trim()
       })
       .select('*')
       .single();
 
-    if (!error) {
-      setNewMessage('');
-      if (inserted) {
-        setMessages(prev => [...prev, inserted]);
-      }
-      await fetchMessages(session.user.id);
-    } else {
+    if (error) {
       alert('Greška pri slanju poruke: ' + error.message);
+      return false;
     }
+
+    if (inserted) {
+      setMessages(prev => [...prev, inserted]);
+    }
+    await fetchMessages(session.user.id);
+    return true;
+  }
+
+  async function handleSendMessage(e) {
+    e.preventDefault();
+    if (!newMessage.trim() || !activeChat || !session) return;
+    setSendingMsg(true);
+    const ok = await persistMessage(newMessage);
+    if (ok) setNewMessage('');
     setSendingMsg(false);
+  }
+
+  async function handleSendChatImage(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeChat || !session) return;
+
+    setUploadingChatImg(true);
+    try {
+      const fileExt = file.name.split('.').pop();
+      const fileName = `chat-${session.user.id}-${Date.now()}.${fileExt}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('product-images')
+        .upload(fileName, file);
+
+      if (uploadError) throw uploadError;
+
+      const { data: { publicUrl } } = supabase.storage
+        .from('product-images')
+        .getPublicUrl(fileName);
+
+      await persistMessage(`${CHAT_IMAGE_PREFIX}${publicUrl}`);
+    } catch (err) {
+      alert('Greška pri slanju fotografije: ' + err.message);
+    } finally {
+      setUploadingChatImg(false);
+    }
   }
 
   function toggleFavorite(id) {
     setFavorites(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]);
   }
 
+  const enrichedProducts = products.map(p => ({
+    ...p,
+    extra_images: extraImagesByProduct[p.id] || []
+  }));
+
   const normalizedQuery = searchQuery.trim().toLowerCase().replace(/^@+/, '');
   const normalizedSize = sizeFilter.trim().toLowerCase();
   const normalizedCity = cityFilter.trim().toLowerCase();
   const parsedMaxPrice = parseFloat(maxPriceFilter);
 
-  const filteredProducts = products.filter(p => {
+  const filteredProducts = enrichedProducts.filter(p => {
     if (onlyFavorites && !favorites.includes(p.id)) return false;
 
     const matchesCat = selectedCategory === 'Sve' || p.category === selectedCategory;
@@ -667,10 +767,10 @@ export default function App() {
     );
   });
 
-  const myProducts = session ? products.filter(p => p.seller_id === session.user.id) : [];
+  const myProducts = session ? enrichedProducts.filter(p => p.seller_id === session.user.id) : [];
 
   const viewedUserProducts = viewedUser
-    ? products.filter(p => p.seller_id === viewedUser.id)
+    ? enrichedProducts.filter(p => p.seller_id === viewedUser.id)
     : [];
 
   const receivedMessagesCount = session
@@ -680,7 +780,7 @@ export default function App() {
   const conversations = [];
   if (session) {
     const profileMap = new Map(publicProfiles.map(pr => [pr.id, pr]));
-    const productMap = new Map(products.map(pr => [pr.id, pr]));
+    const productMap = new Map(enrichedProducts.map(pr => [pr.id, pr]));
     const map = new Map();
 
     messages.forEach(msg => {
@@ -704,7 +804,7 @@ export default function App() {
           ? `@${otherProfile.username}`
           : otherProfile?.full_name || 'ILERA član',
         otherUserAvatar: otherProfile?.avatar_url || null,
-        lastMessage: msg.content,
+        lastMessage: formatPreviewMessage(msg.content),
         lastTime: msg.created_at
       });
     });
@@ -720,6 +820,9 @@ export default function App() {
         return m.product_id === activeChat.product?.id;
       })
     : [];
+
+  const modalImages = getProductImages(selectedProduct);
+  const currentModalImage = modalImages[modalImageIndex] || selectedProduct?.image_url;
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-[#1C1917] font-sans">
@@ -1052,7 +1155,7 @@ export default function App() {
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {searchedUsers.map((u) => {
-                      const userProductsCount = products.filter(p => p.seller_id === u.id).length;
+                      const userProductsCount = enrichedProducts.filter(p => p.seller_id === u.id).length;
                       const isMe = session?.user?.id === u.id;
                       return (
                         <div
@@ -1155,75 +1258,89 @@ export default function App() {
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
-                {filteredProducts.map((item) => (
-                  <div
-                    key={item.id}
-                    className="group bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] hover:shadow-md transition flex flex-col"
-                  >
+                {filteredProducts.map((item) => {
+                  const itemStatus = getItemStatus(item.id);
+                  return (
                     <div
-                      onClick={() => setSelectedProduct(item)}
-                      className="relative aspect-[3/4] bg-[#F5F2EB] cursor-pointer overflow-hidden"
+                      key={item.id}
+                      className="group bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] hover:shadow-md transition flex flex-col"
                     >
-                      <img
-                        src={item.image_url}
-                        alt={item.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                      />
-                      {item.profiles?.is_founder && (
-                        <div className="absolute top-3 left-3">
-                          <FounderBadge compact />
-                        </div>
-                      )}
-                      <button
-                        onClick={(e) => { e.stopPropagation(); toggleFavorite(item.id); }}
-                        className="absolute top-3 right-3 p-2 rounded-full bg-white/90 backdrop-blur text-[#1C1917] hover:scale-110 transition"
+                      <div
+                        onClick={() => setSelectedProduct(item)}
+                        className="relative aspect-[3/4] bg-[#F5F2EB] cursor-pointer overflow-hidden"
                       >
-                        <Heart className={`w-4 h-4 ${favorites.includes(item.id) ? 'fill-red-500 text-red-500' : ''}`} />
-                      </button>
-                      {item.size && (
-                        <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/90 text-[11px] font-medium">
-                          Veličina: {item.size}
-                        </span>
-                      )}
-                    </div>
-                    <div className="p-3.5 flex-1 flex flex-col justify-between">
-                      <div onClick={() => setSelectedProduct(item)} className="cursor-pointer">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-base font-bold text-[#1C1917]">{item.price} KM</span>
-                          {item.brand && <span className="text-[11px] text-[#78716C] uppercase truncate">{item.brand}</span>}
-                        </div>
-                        <h3 className="text-sm font-medium text-[#292524] line-clamp-1 mt-1">{item.title}</h3>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#78716C] mt-3 pt-2.5 border-t border-[#F5F2EB]">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openPublicProfile({
-                              id: item.seller_id,
-                              full_name: item.profiles?.full_name,
-                              username: item.profiles?.username,
-                              avatar_url: item.profiles?.avatar_url,
-                              city: item.profiles?.city || item.city,
-                              is_founder: item.profiles?.is_founder,
-                              founder_number: item.profiles?.founder_number
-                            })
-                          }
-                          className="flex items-center gap-1.5 min-w-0 text-left hover:text-[#1C1917] transition"
-                        >
-                          <Avatar
-                            url={item.profiles?.avatar_url}
-                            name={item.profiles?.username || item.profiles?.full_name}
-                            size="sm"
-                          />
-                          <span className="truncate font-medium text-[#57534E]">
-                            {item.profiles?.username ? `@${item.profiles.username}` : item.profiles?.full_name || 'Član'}
+                        <img
+                          src={item.image_url}
+                          alt={item.title}
+                          className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                        />
+                        {item.profiles?.is_founder && (
+                          <div className="absolute top-3 left-3">
+                            <FounderBadge compact />
+                          </div>
+                        )}
+                        {itemStatus !== 'Dostupno' && (
+                          <span
+                            className={`absolute top-11 left-3 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                              itemStatus === 'Prodano'
+                                ? 'bg-red-600 text-white'
+                                : 'bg-amber-100 text-amber-900 border border-amber-300'
+                            }`}
+                          >
+                            {itemStatus}
                           </span>
+                        )}
+                        <button
+                          onClick={(e) => { e.stopPropagation(); toggleFavorite(item.id); }}
+                          className="absolute top-3 right-3 p-2 rounded-full bg-white/90 backdrop-blur text-[#1C1917] hover:scale-110 transition"
+                        >
+                          <Heart className={`w-4 h-4 ${favorites.includes(item.id) ? 'fill-red-500 text-red-500' : ''}`} />
                         </button>
-                        <span className="shrink-0">{item.city || 'BiH'}</span>
+                        {item.size && (
+                          <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/90 text-[11px] font-medium">
+                            Veličina: {item.size}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3.5 flex-1 flex flex-col justify-between">
+                        <div onClick={() => setSelectedProduct(item)} className="cursor-pointer">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-base font-bold text-[#1C1917]">{item.price} KM</span>
+                            {item.brand && <span className="text-[11px] text-[#78716C] uppercase truncate">{item.brand}</span>}
+                          </div>
+                          <h3 className="text-sm font-medium text-[#292524] line-clamp-1 mt-1">{item.title}</h3>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#78716C] mt-3 pt-2.5 border-t border-[#F5F2EB]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPublicProfile({
+                                id: item.seller_id,
+                                full_name: item.profiles?.full_name,
+                                username: item.profiles?.username,
+                                avatar_url: item.profiles?.avatar_url,
+                                city: item.profiles?.city || item.city,
+                                is_founder: item.profiles?.is_founder,
+                                founder_number: item.profiles?.founder_number
+                              })
+                            }
+                            className="flex items-center gap-1.5 min-w-0 text-left hover:text-[#1C1917] transition"
+                          >
+                            <Avatar
+                              url={item.profiles?.avatar_url}
+                              name={item.profiles?.username || item.profiles?.full_name}
+                              size="sm"
+                            />
+                            <span className="truncate font-medium text-[#57534E]">
+                              {item.profiles?.username ? `@${item.profiles.username}` : item.profiles?.full_name || 'Član'}
+                            </span>
+                          </button>
+                          <span className="shrink-0">{item.city || 'BiH'}</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </>
@@ -1382,22 +1499,41 @@ export default function App() {
                   <div className="flex-1 p-5 overflow-y-auto space-y-3 max-h-[340px]">
                     {activeThreadMessages.length === 0 ? (
                       <div className="text-center text-xs text-[#78716C] py-10">
-                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong> ili odaberi brzi upit ispod.
+                        Napiši prvu poruku za <strong>{activeChat.otherUserName}</strong>, pošalji fotografiju ili odaberi brzi upit ispod.
                       </div>
                     ) : (
                       activeThreadMessages.map((msg) => {
                         const isMine = msg.sender_id === session.user.id;
+                        const imgUrl = getImageMessageUrl(msg.content);
                         return (
                           <div key={msg.id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
-                            <div
-                              className={`max-w-[75%] px-4 py-2.5 rounded-2xl text-sm ${
-                                isMine
-                                  ? 'bg-[#1C1917] text-white rounded-br-sm'
-                                  : 'bg-white border border-[#E7E2DA] text-[#1C1917] rounded-bl-sm'
-                              }`}
-                            >
-                              {msg.content}
-                            </div>
+                            {imgUrl ? (
+                              <div
+                                className={`max-w-[75%] p-1.5 rounded-2xl ${
+                                  isMine
+                                    ? 'bg-[#1C1917] rounded-br-sm'
+                                    : 'bg-white border border-[#E7E2DA] rounded-bl-sm'
+                                }`}
+                              >
+                                <a href={imgUrl} target="_blank" rel="noreferrer" title="Otvori punu sliku">
+                                  <img
+                                    src={imgUrl}
+                                    alt="Poslana fotografija"
+                                    className="max-h-60 w-auto rounded-xl object-cover"
+                                  />
+                                </a>
+                              </div>
+                            ) : (
+                              <div
+                                className={`max-w-[75%] px-4 py-2.5 rounded-2xl text-sm ${
+                                  isMine
+                                    ? 'bg-[#1C1917] text-white rounded-br-sm'
+                                    : 'bg-white border border-[#E7E2DA] text-[#1C1917] rounded-bl-sm'
+                                }`}
+                              >
+                                {msg.content}
+                              </div>
+                            )}
                           </div>
                         );
                       })
@@ -1417,19 +1553,35 @@ export default function App() {
                     ))}
                   </div>
 
-                  <form onSubmit={handleSendMessage} className="p-4 pt-2.5 bg-white flex gap-2">
+                  <form onSubmit={handleSendMessage} className="p-4 pt-2.5 bg-white flex items-center gap-2">
+                    <input
+                      ref={chatImageInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleSendChatImage}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingChatImg || sendingMsg}
+                      onClick={() => chatImageInputRef.current?.click()}
+                      className="p-2.5 rounded-full border border-[#E7E2DA] bg-[#FAF8F5] text-[#57534E] hover:border-[#1C1917] hover:text-[#1C1917] transition disabled:opacity-50"
+                      title="Pošalji fotografiju"
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
                     <input
                       ref={messageInputRef}
                       type="text"
                       value={newMessage}
                       onChange={(e) => setNewMessage(e.target.value)}
-                      placeholder="Napiši poruku..."
+                      placeholder={uploadingChatImg ? 'Slanje fotografije...' : 'Napiši poruku...'}
                       className="flex-1 px-4 py-2.5 rounded-full border border-[#E7E2DA] text-sm focus:outline-none focus:border-[#1C1917]"
                     />
                     <button
                       type="submit"
-                      disabled={sendingMsg}
-                      className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium hover:bg-[#332E2A] transition flex items-center gap-1.5"
+                      disabled={sendingMsg || uploadingChatImg}
+                      className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium hover:bg-[#332E2A] transition flex items-center gap-1.5 disabled:opacity-50"
                     >
                       <Send className="w-4 h-4" />
                       <span>Pošalji</span>
@@ -1460,19 +1612,23 @@ export default function App() {
             <form onSubmit={handleCreateProduct} className="space-y-5">
               <div>
                 <label className="block text-xs font-medium uppercase tracking-wider text-[#57534E] mb-2">
-                  Fotografija artikla *
+                  Fotografije artikla (do 3) *
                 </label>
                 <label className="flex flex-col items-center justify-center border-2 border-dashed border-[#D6CFC5] rounded-2xl p-6 cursor-pointer hover:border-[#1C1917] transition bg-[#FAF8F5]">
-                  {imagePreview ? (
-                    <img src={imagePreview} alt="Pregled" className="h-56 object-contain rounded-xl" />
+                  {imagePreviews.length > 0 ? (
+                    <div className="grid grid-cols-3 gap-3 w-full">
+                      {imagePreviews.map((src, idx) => (
+                        <img key={idx} src={src} alt={`Pregled ${idx + 1}`} className="h-36 w-full object-cover rounded-xl" />
+                      ))}
+                    </div>
                   ) : (
                     <>
                       <Camera className="w-8 h-8 text-[#78716C] mb-2" />
-                      <span className="text-sm font-medium">Klikni za odabir fotografije</span>
+                      <span className="text-sm font-medium">Klikni za odabir fotografija (1–3 slike)</span>
                       <span className="text-xs text-[#78716C] mt-1">JPG, PNG ili WEBP</span>
                     </>
                   )}
-                  <input type="file" accept="image/*" onChange={handleImageChange} className="hidden" />
+                  <input type="file" accept="image/*" multiple onChange={handleImagesChange} className="hidden" />
                 </label>
               </div>
 
@@ -1806,10 +1962,19 @@ export default function App() {
                         <MapPin className="w-3.5 h-3.5" />
                         <span>{profile?.city || 'Bosna i Hercegovina'}</span>
                       </p>
-                      {!profile?.is_founder && myProducts.length < 3 && (
-                        <p className="text-xs text-[#8C6832] bg-[#F9F3E6] border border-[#E5D3AD] rounded-xl px-3 py-1.5 mt-3 inline-block">
-                          Objavi još <strong>{3 - myProducts.length}</strong> {3 - myProducts.length === 1 ? 'artikal' : 'artikla'} i osvoji trajni zlatni bedž osnivača (za prvih 50 prodavača)!
-                        </p>
+                      {!profile?.is_founder && (
+                        <div className="mt-3 bg-[#F9F3E6] border border-[#E5D3AD] rounded-xl px-3.5 py-2 max-w-md">
+                          <div className="flex items-center justify-between text-xs text-[#8C6832] mb-1.5">
+                            <span>Napredak do zlatnog bedža osnivača</span>
+                            <strong>{Math.min(myProducts.length, 3)}/3</strong>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-[#EFE2C6] overflow-hidden">
+                            <div
+                              className="h-full bg-[#B68B40] transition-all"
+                              style={{ width: `${Math.min((myProducts.length / 3) * 100, 100)}%` }}
+                            />
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -1938,7 +2103,7 @@ export default function App() {
             <h3 className="text-lg font-serif font-medium mb-4">Moji objavljeni oglasi</h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
               {myProducts.map(item => (
-                <div key={item.id} className="bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] relative group">
+                <div key={item.id} className="bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] relative group flex flex-col">
                   <img src={item.image_url} alt={item.title} className="w-full aspect-[3/4] object-cover" />
                   <button
                     onClick={() => handleDeleteProduct(item.id)}
@@ -1947,9 +2112,20 @@ export default function App() {
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
-                  <div className="p-3">
-                    <p className="font-bold text-sm">{item.price} KM</p>
-                    <p className="text-xs text-[#57534E] truncate">{item.title}</p>
+                  <div className="p-3 flex-1 flex flex-col justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-sm">{item.price} KM</p>
+                      <p className="text-xs text-[#57534E] truncate">{item.title}</p>
+                    </div>
+                    <select
+                      value={getItemStatus(item.id)}
+                      onChange={(e) => setItemStatus(item.id, e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[#E7E2DA] text-xs bg-[#FAF8F5]"
+                    >
+                      {ITEM_STATUSES.map(st => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               ))}
@@ -1968,13 +2144,43 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-3xl max-w-2xl w-full overflow-hidden grid grid-cols-1 md:grid-cols-2 shadow-2xl"
           >
-            <div className="bg-[#F5F2EB] aspect-[3/4] md:aspect-auto">
-              <img src={selectedProduct.image_url} alt={selectedProduct.title} className="w-full h-full object-cover" />
+            <div className="bg-[#F5F2EB] aspect-[3/4] md:aspect-auto relative flex items-center justify-center">
+              <img src={currentModalImage} alt={selectedProduct.title} className="w-full h-full object-cover" />
+              {modalImages.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setModalImageIndex(prev => (prev - 1 + modalImages.length) % modalImages.length)}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-white/90 text-[#1C1917] shadow"
+                    title="Prethodna slika"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalImageIndex(prev => (prev + 1) % modalImages.length)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-white/90 text-[#1C1917] shadow"
+                    title="Sljedeća slika"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-black/65 text-white text-[11px]">
+                    {modalImageIndex + 1}/{modalImages.length}
+                  </span>
+                </>
+              )}
             </div>
             <div className="p-6 flex flex-col justify-between">
               <div>
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-2xl font-bold text-[#1C1917]">{selectedProduct.price} KM</span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-2xl font-bold text-[#1C1917]">{selectedProduct.price} KM</span>
+                    {getItemStatus(selectedProduct.id) !== 'Dostupno' && (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#EFE9E0] text-[#8C6832]">
+                        {getItemStatus(selectedProduct.id)}
+                      </span>
+                    )}
+                  </div>
                   <button onClick={() => setSelectedProduct(null)} className="p-1.5 rounded-full hover:bg-[#F5F2EB]">
                     <X className="w-5 h-5" />
                   </button>
