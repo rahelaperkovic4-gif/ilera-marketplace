@@ -543,13 +543,13 @@ export default function App() {
         const fileName = `${session.user.id}-${Date.now()}-${i}.${fileExt}`;
 
         const { error: uploadError } = await supabase.storage
-          .from('product-images')
+          .from('products')
           .upload(fileName, file);
 
         if (uploadError) throw uploadError;
 
         const { data: { publicUrl } } = supabase.storage
-          .from('product-images')
+          .from('products')
           .getPublicUrl(fileName);
 
         uploadedUrls.push(publicUrl);
@@ -712,13 +712,13 @@ export default function App() {
       const fileName = `chat-${session.user.id}-${Date.now()}.${fileExt}`;
 
       const { error: uploadError } = await supabase.storage
-        .from('product-images')
+        .from('products')
         .upload(fileName, file);
 
       if (uploadError) throw uploadError;
 
       const { data: { publicUrl } } = supabase.storage
-        .from('product-images')
+        .from('products')
         .getPublicUrl(fileName);
 
       await persistMessage(`${CHAT_IMAGE_PREFIX}${publicUrl}`);
