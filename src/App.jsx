@@ -20,29 +20,27 @@ export default function App() {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // Navigacija i filteri
-  const [view, setView] = useState('home'); // 'home' | 'sell' | 'auth' | 'profile' | 'messages'
+  const [view, setView] = useState('home');
   const [selectedCategory, setSelectedCategory] = useState('Sve');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [favorites, setFavorites] = useState([]);
 
-  // Poruke (Chat)
   const [messages, setMessages] = useState([]);
-  const [activeChat, setActiveChat] = useState(null); // { product, otherUserId, otherUserName }
+  const [activeChat, setActiveChat] = useState(null);
   const [newMessage, setNewMessage] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
 
-  // Auth forma
-  const [isSignUp, setIsSignUp] = useState(false);
+  const [authMode, setAuthMode] = useState('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [city, setCity] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
-  // Forma za novi oglas
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState('');
@@ -64,8 +62,15 @@ export default function App() {
       }
     });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       setSession(session);
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthMode('reset');
+        setAuthError('');
+        setAuthSuccess('Unesi svoju novu lozinku ispod.');
+        setView('auth');
+        return;
+      }
       if (session) {
         fetchProfile(session.user.id);
         fetchMessages(session.user.id);
@@ -113,15 +118,32 @@ export default function App() {
     if (!error && data) setMessages(data);
   }
 
+  function openAuthView(mode = 'login') {
+    setAuthMode(mode);
+    setAuthError('');
+    setAuthSuccess('');
+    setView('auth');
+  }
+
   async function handleAuth(e) {
     e.preventDefault();
     setAuthError('');
+    setAuthSuccess('');
     setAuthLoading(true);
 
-    if (isSignUp) {
+    if (authMode === 'signup') {
+      if (password.length < 6) {
+        setAuthError('Lozinka mora imati najmanje 6 znakova.');
+        setAuthLoading(false);
+        return;
+      }
       const { data, error } = await supabase.auth.signUp({ email, password });
       if (error) {
-        setAuthError(error.message);
+        if (error.message.includes('already registered')) {
+          setAuthError('Ovaj e-mail je već registriran. Pokušaj se prijaviti.');
+        } else {
+          setAuthError('Greška pri registraciji. Provjeri podatke i pokušaj ponovno.');
+        }
       } else if (data.user) {
         await supabase.from('profiles').upsert({
           id: data.user.id,
@@ -130,11 +152,53 @@ export default function App() {
         });
         setView('home');
       }
-    } else {
+    } else if (authMode === 'login') {
       const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) setAuthError('Pogrešan e-mail ili lozinka.');
-      else setView('home');
+      if (error) {
+        if (error.message.includes('Invalid login credentials')) {
+          setAuthError('Pogrešan e-mail ili lozinka. Pokušaj ponovno.');
+        } else if (error.message.includes('Email not confirmed')) {
+          setAuthError('E-mail adresa još nije potvrđena. Provjeri svoj Gmail.');
+        } else {
+          setAuthError('Pogrešan e-mail ili lozinka.');
+        }
+      } else {
+        setView('home');
+      }
+    } else if (authMode === 'forgot') {
+      if (!email) {
+        setAuthError('Upiši svoju e-mail adresu.');
+        setAuthLoading(false);
+        return;
+      }
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: 'https://theilera.vercel.app'
+      });
+      if (error) {
+        setAuthError('Nije moguće poslati link na ovaj e-mail. Provjeri jesi li ga ispravno upisala.');
+      } else {
+        setAuthSuccess('Link za postavljanje nove lozinke je poslan na tvoj Gmail! Provjeri pristiglu poštu (i Spam).');
+      }
+    } else if (authMode === 'reset') {
+      if (newPassword.length < 6) {
+        setAuthError('Nova lozinka mora imati najmanje 6 znakova.');
+        setAuthLoading(false);
+        return;
+      }
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        setAuthError('Greška pri spremanju nove lozinke. Zatraži novi link i pokušaj ponovno.');
+      } else {
+        setNewPassword('');
+        setAuthSuccess('Nova lozinka je uspješno postavljena!');
+        setTimeout(() => {
+          setAuthMode('login');
+          setAuthSuccess('');
+          setView('home');
+        }, 1500);
+      }
     }
+
     setAuthLoading(false);
   }
 
@@ -153,7 +217,7 @@ export default function App() {
 
   async function handleCreateProduct(e) {
     e.preventDefault();
-    if (!session) return setView('auth');
+    if (!session) return openAuthView('login');
     if (!title || !price || !imageFile) {
       alert('Molimo unesite naziv, cijenu i dodajte fotografiju artikla.');
       return;
@@ -214,7 +278,7 @@ export default function App() {
   function startChatWithSeller(product) {
     if (!session) {
       setSelectedProduct(null);
-      return setView('auth');
+      return openAuthView('login');
     }
     if (product.seller_id === session.user.id) {
       alert('Ovo je tvoj vlastiti oglas!');
@@ -264,7 +328,6 @@ export default function App() {
     return matchesCat && matchesSearch;
   });
 
-  // Grupiranje razgovora po oglasu i sugovorniku
   const conversations = [];
   if (session) {
     const map = new Map();
@@ -319,7 +382,7 @@ export default function App() {
 
           <div className="flex items-center gap-2 sm:gap-3">
             <button
-              onClick={() => (session ? setView('sell') : setView('auth'))}
+              onClick={() => (session ? setView('sell') : openAuthView('login'))}
               className="flex items-center gap-2 bg-[#1C1917] text-white px-4 sm:px-5 py-2.5 rounded-full text-xs sm:text-sm font-medium hover:bg-[#332E2A] transition"
             >
               <Plus className="w-4 h-4" />
@@ -360,7 +423,7 @@ export default function App() {
               </div>
             ) : (
               <button
-                onClick={() => setView('auth')}
+                onClick={() => openAuthView('login')}
                 className="px-4 py-2.5 rounded-full bg-white border border-[#E7E2DA] text-xs sm:text-sm font-medium hover:border-[#1C1917] transition"
               >
                 Prijava
@@ -407,7 +470,6 @@ export default function App() {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
         {view === 'home' && (
           <>
-            {/* HERO BANNER */}
             <div className="rounded-3xl bg-[#EFE9E0] p-6 sm:p-10 mb-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 border border-[#E2D9CC]">
               <div className="max-w-xl">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/80 text-[11px] font-medium tracking-wider uppercase text-[#57534E] mb-4">
@@ -421,7 +483,7 @@ export default function App() {
                   Objavi artikle iz svog ormara u manje od 60 sekundi i dogovori prodaju sigurno putem poruka na stranici — bez dijeljenja broja mobitela.
                 </p>
                 <button
-                  onClick={() => (session ? setView('sell') : setView('auth'))}
+                  onClick={() => (session ? setView('sell') : openAuthView('login'))}
                   className="inline-flex items-center gap-2 bg-[#1C1917] text-white px-6 py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
                 >
                   <span>Objavi prvi oglas</span>
@@ -442,7 +504,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* LISTINGS GRID */}
             <div className="flex items-center justify-between mb-6">
               <h2 className="text-xl font-serif font-medium">
                 {selectedCategory === 'Sve' ? 'Najnoviji oglasi' : selectedCategory}
@@ -458,7 +519,7 @@ export default function App() {
                 <p className="text-base font-medium text-[#1C1917]">Još nema oglasa u ovoj kategoriji</p>
                 <p className="text-sm text-[#78716C] mt-1 mb-5">Budi prva koja će objaviti artikal na ILERA platformi!</p>
                 <button
-                  onClick={() => (session ? setView('sell') : setView('auth'))}
+                  onClick={() => (session ? setView('sell') : openAuthView('login'))}
                   className="bg-[#1C1917] text-white px-5 py-2.5 rounded-full text-sm font-medium"
                 >
                   + Dodaj oglas
@@ -515,7 +576,6 @@ export default function App() {
         {/* MESSAGES VIEW */}
         {view === 'messages' && session && (
           <div className="max-w-5xl mx-auto bg-white rounded-3xl border border-[#E7E2DA] overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[520px]">
-            {/* Lista razgovora */}
             <div className="border-r border-[#EFECE6] flex flex-col">
               <div className="p-5 border-b border-[#EFECE6] flex items-center justify-between">
                 <h2 className="text-lg font-serif font-medium">Poruke</h2>
@@ -555,7 +615,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Aktivni chat */}
             <div className="md:col-span-2 flex flex-col bg-[#FAF8F5]/50">
               {activeChat ? (
                 <>
@@ -770,18 +829,32 @@ export default function App() {
         {view === 'auth' && (
           <div className="max-w-md mx-auto bg-white p-8 rounded-3xl border border-[#E7E2DA]">
             <h2 className="text-2xl font-serif font-medium text-center mb-2">
-              {isSignUp ? 'Kreiraj ILERA račun' : 'Dobrodošla natrag'}
+              {authMode === 'signup' && 'Kreiraj ILERA račun'}
+              {authMode === 'login' && 'Dobrodošla natrag'}
+              {authMode === 'forgot' && 'Zaboravljena lozinka'}
+              {authMode === 'reset' && 'Postavi novu lozinku'}
             </h2>
             <p className="text-xs text-center text-[#78716C] mb-6">
-              {isSignUp ? 'Pridruži se zajednici i prodaj svoju odjeću besplatno.' : 'Prijavi se za objavu i kupovinu artikala.'}
+              {authMode === 'signup' && 'Pridruži se zajednici i prodaj svoju odjeću besplatno.'}
+              {authMode === 'login' && 'Prijavi se za objavu i kupovinu artikala.'}
+              {authMode === 'forgot' && 'Upiši svoj e-mail i poslat ćemo ti link na Gmail za postavljanje nove lozinke.'}
+              {authMode === 'reset' && 'Upiši novu lozinku koju želiš koristiti za svoj ILERA račun.'}
             </p>
 
             {authError && (
-              <div className="p-3 mb-4 rounded-xl bg-red-50 text-red-600 text-xs">{authError}</div>
+              <div className="p-3 mb-4 rounded-xl bg-red-50 border border-red-200 text-red-600 text-xs">
+                {authError}
+              </div>
+            )}
+
+            {authSuccess && (
+              <div className="p-3 mb-4 rounded-xl bg-green-50 border border-green-200 text-green-700 text-xs">
+                {authSuccess}
+              </div>
             )}
 
             <form onSubmit={handleAuth} className="space-y-4">
-              {isSignUp && (
+              {authMode === 'signup' && (
                 <>
                   <input
                     type="text"
@@ -801,37 +874,96 @@ export default function App() {
                   />
                 </>
               )}
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="E-mail adresa"
-                className="w-full px-4 py-3 rounded-xl border border-[#E7E2DA] text-sm"
-              />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Lozinka (min. 6 znakova)"
-                className="w-full px-4 py-3 rounded-xl border border-[#E7E2DA] text-sm"
-              />
+
+              {(authMode === 'login' || authMode === 'signup' || authMode === 'forgot') && (
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="E-mail adresa (Gmail)"
+                  className="w-full px-4 py-3 rounded-xl border border-[#E7E2DA] text-sm"
+                />
+              )}
+
+              {(authMode === 'login' || authMode === 'signup') && (
+                <div>
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Lozinka (min. 6 znakova)"
+                    className="w-full px-4 py-3 rounded-xl border border-[#E7E2DA] text-sm"
+                  />
+                  {authMode === 'login' && (
+                    <div className="flex justify-end mt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openAuthView('forgot')}
+                        className="text-xs text-[#78716C] hover:text-[#1C1917] underline"
+                      >
+                        Zaboravila si lozinku?
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {authMode === 'reset' && (
+                <input
+                  type="password"
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Nova lozinka (min. 6 znakova)"
+                  className="w-full px-4 py-3 rounded-xl border border-[#E7E2DA] text-sm"
+                />
+              )}
+
               <button
                 type="submit"
                 disabled={authLoading}
-                className="w-full bg-[#1C1917] text-white py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition"
+                className="w-full bg-[#1C1917] text-white py-3 rounded-full text-sm font-medium hover:bg-[#332E2A] transition disabled:opacity-50"
               >
-                {authLoading ? 'Učitavanje...' : isSignUp ? 'Registriraj se' : 'Prijavi se'}
+                {authLoading
+                  ? 'Učitavanje...'
+                  : authMode === 'signup'
+                  ? 'Registriraj se'
+                  : authMode === 'login'
+                  ? 'Prijavi se'
+                  : authMode === 'forgot'
+                  ? 'Pošalji link na Gmail'
+                  : 'Spremi novu lozinku'}
               </button>
             </form>
 
-            <button
-              onClick={() => setIsSignUp(!isSignUp)}
-              className="w-full text-center text-xs text-[#57534E] mt-5 underline"
-            >
-              {isSignUp ? 'Već imaš račun? Prijavi se' : 'Nemaš račun? Registriraj se besplatno'}
-            </button>
+            {authMode === 'login' && (
+              <button
+                onClick={() => openAuthView('signup')}
+                className="w-full text-center text-xs text-[#57534E] mt-5 underline"
+              >
+                Nemaš račun? Registriraj se besplatno
+              </button>
+            )}
+
+            {authMode === 'signup' && (
+              <button
+                onClick={() => openAuthView('login')}
+                className="w-full text-center text-xs text-[#57534E] mt-5 underline"
+              >
+                Već imaš račun? Prijavi se
+              </button>
+            )}
+
+            {authMode === 'forgot' && (
+              <button
+                onClick={() => openAuthView('login')}
+                className="w-full text-center text-xs text-[#57534E] mt-5 underline"
+              >
+                ← Natrag na prijavu
+              </button>
+            )}
           </div>
         )}
 
