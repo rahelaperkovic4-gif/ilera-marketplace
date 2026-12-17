@@ -38,6 +38,21 @@ function normalizeStatus(rawStatus) {
   return 'Dostupno';
 }
 
+function normalizeExtraImages(rawExtra) {
+  if (Array.isArray(rawExtra)) {
+    return rawExtra.filter(Boolean);
+  }
+  if (typeof rawExtra === 'string' && rawExtra.trim()) {
+    try {
+      const parsed = JSON.parse(rawExtra);
+      return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 async function compressImageFile(file, { maxDimension = 1400, quality = 0.82 } = {}) {
   if (!file || !file.type?.startsWith('image/')) return file;
   if (file.type === 'image/gif' || file.type === 'image/svg+xml') return file;
@@ -186,7 +201,7 @@ function Avatar({ url, name, size = 'md' }) {
 
 function getProductImages(product) {
   if (!product) return [];
-  const extras = Array.isArray(product.extra_images) ? product.extra_images : [];
+  const extras = normalizeExtraImages(product.extra_images);
   const list = [product.image_url, ...extras];
   return Array.from(new Set(list.filter(Boolean)));
 }
@@ -196,6 +211,7 @@ export default function App() {
   const [profile, setProfile] = useState(null);
   const [products, setProducts] = useState([]);
   const [publicProfiles, setPublicProfiles] = useState([]);
+  const [profilesLoaded, setProfilesLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [savingStatusId, setSavingStatusId] = useState(null);
@@ -278,17 +294,32 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      if (session) {
-        fetchProfile(session.user.id);
-        fetchMessages(session.user.id);
-        fetchFavoritesFromDb(session.user.id);
-      }
-    });
+    let active = true;
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      setSession(session);
+    async function initApp() {
+      const { data: { session: initialSession } } = await supabase.auth.getSession();
+      if (!active) return;
+      setSession(initialSession);
+
+      const loadedProfiles = await fetchPublicProfiles();
+      if (!active) return;
+
+      await fetchProducts(loadedProfiles);
+      if (!active) return;
+
+      if (initialSession) {
+        await Promise.all([
+          fetchProfile(initialSession.user.id),
+          fetchMessages(initialSession.user.id),
+          fetchFavoritesFromDb(initialSession.user.id)
+        ]);
+      }
+    }
+
+    initApp();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      setSession(nextSession);
       if (event === 'PASSWORD_RECOVERY') {
         setAuthMode('reset');
         setAuthError('');
@@ -296,10 +327,10 @@ export default function App() {
         setView('auth');
         return;
       }
-      if (session) {
-        fetchProfile(session.user.id);
-        fetchMessages(session.user.id);
-        fetchFavoritesFromDb(session.user.id);
+      if (nextSession) {
+        fetchProfile(nextSession.user.id);
+        fetchMessages(nextSession.user.id);
+        fetchFavoritesFromDb(nextSession.user.id);
       } else {
         setProfile(null);
         setMessages([]);
@@ -307,21 +338,11 @@ export default function App() {
       }
     });
 
-    fetchPublicProfiles();
-    fetchProducts();
-    return () => subscription.unsubscribe();
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
-
-  useEffect(() => {
-    if (publicProfiles.length === 0) return;
-    const profileById = new Map(publicProfiles.map(pr => [pr.id, pr]));
-    setProducts(prev =>
-      prev.map(item => ({
-        ...item,
-        profiles: item.profiles || profileById.get(item.seller_id) || null
-      }))
-    );
-  }, [publicProfiles]);
 
   useEffect(() => {
     setModalImageIndex(0);
@@ -392,10 +413,24 @@ export default function App() {
   }
 
   async function fetchPublicProfiles() {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('profiles')
       .select('id, full_name, username, avatar_url, city, is_founder, founder_number');
-    if (data) setPublicProfiles(data);
+
+    const list = !error && Array.isArray(data) ? data : [];
+    setPublicProfiles(list);
+    setProfilesLoaded(true);
+
+    if (list.length > 0) {
+      const profileById = new Map(list.map(pr => [pr.id, pr]));
+      setProducts(prev =>
+        prev.map(item => ({
+          ...item,
+          profiles: profileById.get(item.seller_id) || null
+        }))
+      );
+    }
+    return list;
   }
 
   async function fetchProfile(userId) {
@@ -410,19 +445,20 @@ export default function App() {
     }
   }
 
-  async function fetchProducts() {
+  async function fetchProducts(profilesOverride = null) {
     setLoading(true);
     const { data, error } = await supabase
       .from('products')
       .select('*')
       .order('created_at', { ascending: false });
 
-    if (!error && data) {
-      const profileById = new Map(publicProfiles.map(pr => [pr.id, pr]));
+    const sourceProfiles = profilesOverride || publicProfiles;
+    if (!error && Array.isArray(data)) {
+      const profileById = new Map(sourceProfiles.map(pr => [pr.id, pr]));
       const hydrated = data.map(item => ({
         ...item,
         status: normalizeStatus(item.status),
-        extra_images: Array.isArray(item.extra_images) ? item.extra_images : [],
+        extra_images: normalizeExtraImages(item.extra_images),
         profiles: profileById.get(item.seller_id) || null
       }));
       setProducts(hydrated);
@@ -485,6 +521,12 @@ export default function App() {
   function getItemStatus(product) {
     if (!product) return 'Dostupno';
     return normalizeStatus(product.status);
+  }
+
+  function isSellerFounder(product) {
+    if (!profilesLoaded || !product) return false;
+    const matchedProfile = publicProfiles.find(p => p.id === product.seller_id) || product.profiles;
+    return Boolean(matchedProfile?.is_founder);
   }
 
   async function handleStatusChange(productId, nextStatus) {
@@ -660,7 +702,8 @@ export default function App() {
         setAvatarFile(null);
         setAvatarPreview('');
         await fetchProfile(data.user.id);
-        await fetchPublicProfiles();
+        const latestProfiles = await fetchPublicProfiles();
+        await fetchProducts(latestProfiles);
         setView('home');
       }
     } else if (authMode === 'login') {
@@ -757,8 +800,8 @@ export default function App() {
 
       setEditAvatarFile(null);
       await fetchProfile(session.user.id);
-      await fetchPublicProfiles();
-      await fetchProducts();
+      const latestProfiles = await fetchPublicProfiles();
+      await fetchProducts(latestProfiles);
       setEditingProfile(false);
       setProfileMsg('Profil je uspješno spremljen!');
     } catch (err) {
@@ -1534,7 +1577,7 @@ export default function App() {
                                 <p className="text-sm font-semibold text-[#1C1917] truncate">
                                   {u.full_name || (u.username ? `@${u.username}` : 'ILERA član')}
                                 </p>
-                                {u.is_founder && <FounderBadge founderNumber={u.founder_number} compact />}
+                                {Boolean(u.is_founder) && <FounderBadge founderNumber={u.founder_number} compact />}
                               </div>
                               {u.username && (
                                 <p className="text-xs font-medium text-[#8C6D46] truncate">@{u.username}</p>
@@ -1617,6 +1660,8 @@ export default function App() {
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
                 {filteredProducts.map((item) => {
                   const itemStatus = getItemStatus(item);
+                  const showFounder = isSellerFounder(item);
+                  const allImgs = getProductImages(item);
                   return (
                     <div
                       key={item.id}
@@ -1631,7 +1676,7 @@ export default function App() {
                           alt={item.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                         />
-                        {item.profiles?.is_founder && (
+                        {showFounder && (
                           <div className="absolute top-3 left-3">
                             <FounderBadge compact />
                           </div>
@@ -1639,7 +1684,7 @@ export default function App() {
                         {itemStatus !== 'Dostupno' && (
                           <span
                             className={`absolute ${
-                              item.profiles?.is_founder ? 'top-11' : 'top-3'
+                              showFounder ? 'top-11' : 'top-3'
                             } left-3 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
                               itemStatus === 'Prodano'
                                 ? 'bg-red-600 text-white'
@@ -1655,6 +1700,11 @@ export default function App() {
                         >
                           <Heart className={`w-4 h-4 ${favorites.includes(item.id) ? 'fill-red-500 text-red-500' : ''}`} />
                         </button>
+                        {allImgs.length > 1 && (
+                          <span className="absolute bottom-3 right-3 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-medium">
+                            {allImgs.length} slike
+                          </span>
+                        )}
                         {item.size && (
                           <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/90 text-[11px] font-medium">
                             Veličina: {item.size}
@@ -1729,7 +1779,7 @@ export default function App() {
                     <h2 className="text-2xl font-serif font-medium">
                       {viewedUser.full_name || (viewedUser.username ? `@${viewedUser.username}` : 'ILERA član')}
                     </h2>
-                    {viewedUser.is_founder && <FounderBadge founderNumber={viewedUser.founder_number} />}
+                    {Boolean(viewedUser.is_founder) && <FounderBadge founderNumber={viewedUser.founder_number} />}
                   </div>
                   {viewedUser.username && (
                     <p className="text-sm font-medium text-[#8C6D46] mt-0.5">@{viewedUser.username}</p>
@@ -2410,7 +2460,7 @@ export default function App() {
                         <h2 className="text-2xl font-serif font-medium">
                           {profile?.full_name || session.user.email}
                         </h2>
-                        {profile?.is_founder && <FounderBadge founderNumber={profile.founder_number} />}
+                        {Boolean(profile?.is_founder) && <FounderBadge founderNumber={profile.founder_number} />}
                       </div>
                       {profile?.username && (
                         <p className="text-sm font-medium text-[#8C6D46] mt-0.5">@{profile.username}</p>
@@ -2887,8 +2937,8 @@ export default function App() {
                           ? `@${selectedProduct.profiles.username}`
                           : selectedProduct.profiles?.full_name || 'ILERA član'}
                       </strong>
-                      {selectedProduct.profiles?.is_founder && (
-                        <FounderBadge founderNumber={selectedProduct.profiles.founder_number} compact />
+                      {isSellerFounder(selectedProduct) && (
+                        <FounderBadge founderNumber={selectedProduct.profiles?.founder_number} compact />
                       )}
                     </div>
                     <p className="text-xs text-[#78716C]">{selectedProduct.city}</p>
