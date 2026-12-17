@@ -764,14 +764,17 @@ export default function App() {
         .insert({
           seller_id: session.user.id,
           title,
-          description,
+          description: description || '',
           price: parseFloat(price),
           category,
-          size,
-          brand,
-          condition,
+          subcategory: '',
+          size: size || '',
+          brand: brand || '',
+          color: '',
+          condition: condition || 'Vrlo dobro',
           city: itemCity || profile?.city || 'BiH',
-          image_url: uploadedUrls[0]
+          image_url: uploadedUrls[0],
+          images: uploadedUrls
         })
         .select('*')
         .single();
