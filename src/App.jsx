@@ -30,6 +30,14 @@ const CHAT_IMAGE_PREFIX = '[SLIKA]';
 const CHAT_OFFER_PREFIX = '[PONUDA]';
 const LOCAL_FAVORITES_KEY = 'ilera_favorites_v1';
 
+function normalizeStatus(rawStatus) {
+  if (!rawStatus) return 'Dostupno';
+  const val = String(rawStatus).trim().toLowerCase();
+  if (val === 'reserved' || val === 'rezervirano') return 'Rezervirano';
+  if (val === 'sold' || val === 'prodano') return 'Prodano';
+  return 'Dostupno';
+}
+
 async function compressImageFile(file, { maxDimension = 1400, quality = 0.82 } = {}) {
   if (!file || !file.type?.startsWith('image/')) return file;
   if (file.type === 'image/gif' || file.type === 'image/svg+xml') return file;
@@ -178,10 +186,9 @@ function Avatar({ url, name, size = 'md' }) {
 
 function getProductImages(product) {
   if (!product) return [];
-  const list = Array.isArray(product.extra_images) && product.extra_images.length > 0
-    ? [product.image_url, ...product.extra_images]
-    : [product.image_url];
-  return list.filter(Boolean);
+  const extras = Array.isArray(product.extra_images) ? product.extra_images : [];
+  const list = [product.image_url, ...extras];
+  return Array.from(new Set(list.filter(Boolean)));
 }
 
 export default function App() {
@@ -191,8 +198,7 @@ export default function App() {
   const [publicProfiles, setPublicProfiles] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const [productStatuses, setProductStatuses] = useState({});
-  const [extraImagesByProduct, setExtraImagesByProduct] = useState({});
+  const [savingStatusId, setSavingStatusId] = useState(null);
   const [modalImageIndex, setModalImageIndex] = useState(0);
 
   const [searchedUsers, setSearchedUsers] = useState([]);
@@ -415,6 +421,8 @@ export default function App() {
       const profileById = new Map(publicProfiles.map(pr => [pr.id, pr]));
       const hydrated = data.map(item => ({
         ...item,
+        status: normalizeStatus(item.status),
+        extra_images: Array.isArray(item.extra_images) ? item.extra_images : [],
         profiles: profileById.get(item.seller_id) || null
       }));
       setProducts(hydrated);
@@ -474,12 +482,44 @@ export default function App() {
     setView('user-profile');
   }
 
-  function getItemStatus(productId) {
-    return productStatuses[productId] || 'Dostupno';
+  function getItemStatus(product) {
+    if (!product) return 'Dostupno';
+    return normalizeStatus(product.status);
   }
 
-  function setItemStatus(productId, status) {
-    setProductStatuses(prev => ({ ...prev, [productId]: status }));
+  async function handleStatusChange(productId, nextStatus) {
+    if (!session) {
+      openAuthView('login');
+      return;
+    }
+
+    const normalizedNext = normalizeStatus(nextStatus);
+    const previousProducts = products;
+    setSavingStatusId(productId);
+
+    setProducts(prev =>
+      prev.map(p => (p.id === productId ? { ...p, status: normalizedNext } : p))
+    );
+
+    const { data, error } = await supabase
+      .from('products')
+      .update({ status: normalizedNext })
+      .eq('id', productId)
+      .eq('seller_id', session.user.id)
+      .select()
+      .single();
+
+    if (error) {
+      setProducts(previousProducts);
+      alert('Greška pri spremanju statusa: ' + error.message);
+    } else if (data) {
+      const confirmedStatus = normalizeStatus(data.status || normalizedNext);
+      setProducts(prev =>
+        prev.map(p => (p.id === productId ? { ...p, ...data, status: confirmedStatus } : p))
+      );
+    }
+
+    setSavingStatusId(null);
   }
 
   function startEditingProduct(item) {
@@ -775,7 +815,7 @@ export default function App() {
         uploadedUrls.push(publicUrl);
       }
 
-      const { data: insertedProduct, error: insertError } = await supabase
+      const { error: insertError } = await supabase
         .from('products')
         .insert({
           seller_id: session.user.id,
@@ -788,21 +828,13 @@ export default function App() {
           brand: brand || '',
           color: '',
           condition: condition || 'Vrlo dobro',
+          status: 'Dostupno',
           city: itemCity || profile?.city || 'BiH',
           image_url: uploadedUrls[0],
-          images: uploadedUrls
-        })
-        .select('*')
-        .single();
+          extra_images: uploadedUrls.slice(1)
+        });
 
       if (insertError) throw insertError;
-
-      if (insertedProduct && uploadedUrls.length > 1) {
-        setExtraImagesByProduct(prev => ({
-          ...prev,
-          [insertedProduct.id]: uploadedUrls.slice(1)
-        }));
-      }
 
       imagePreviews.forEach(src => URL.revokeObjectURL(src));
       setTitle('');
@@ -1030,21 +1062,16 @@ export default function App() {
     }
   }
 
-  const enrichedProducts = products.map(p => ({
-    ...p,
-    extra_images: extraImagesByProduct[p.id] || []
-  }));
-
   const normalizedQuery = searchQuery.trim().toLowerCase().replace(/^@+/, '');
   const normalizedSize = sizeFilter.trim().toLowerCase();
   const normalizedCity = cityFilter.trim().toLowerCase();
   const parsedMaxPrice = parseFloat(maxPriceFilter);
 
-  const filteredProducts = enrichedProducts
+  const filteredProducts = products
     .filter(p => {
       if (onlyFavorites) {
         if (!favorites.includes(p.id)) return false;
-      } else if (hideSold && getItemStatus(p.id) === 'Prodano') {
+      } else if (hideSold && getItemStatus(p) === 'Prodano') {
         return false;
       }
 
@@ -1074,10 +1101,10 @@ export default function App() {
       return 0;
     });
 
-  const myProducts = session ? enrichedProducts.filter(p => p.seller_id === session.user.id) : [];
+  const myProducts = session ? products.filter(p => p.seller_id === session.user.id) : [];
 
   const viewedUserProducts = viewedUser
-    ? enrichedProducts.filter(p => p.seller_id === viewedUser.id)
+    ? products.filter(p => p.seller_id === viewedUser.id)
     : [];
 
   const receivedMessagesCount = session
@@ -1087,7 +1114,7 @@ export default function App() {
   const conversations = [];
   if (session) {
     const profileMap = new Map(publicProfiles.map(pr => [pr.id, pr]));
-    const productMap = new Map(enrichedProducts.map(pr => [pr.id, pr]));
+    const productMap = new Map(products.map(pr => [pr.id, pr]));
     const map = new Map();
 
     messages.forEach(msg => {
@@ -1485,7 +1512,7 @@ export default function App() {
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {searchedUsers.map((u) => {
-                      const userProductsCount = enrichedProducts.filter(p => p.seller_id === u.id).length;
+                      const userProductsCount = products.filter(p => p.seller_id === u.id).length;
                       const isMe = session?.user?.id === u.id;
                       return (
                         <div
@@ -1589,7 +1616,7 @@ export default function App() {
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
                 {filteredProducts.map((item) => {
-                  const itemStatus = getItemStatus(item.id);
+                  const itemStatus = getItemStatus(item);
                   return (
                     <div
                       key={item.id}
@@ -1611,7 +1638,9 @@ export default function App() {
                         )}
                         {itemStatus !== 'Dostupno' && (
                           <span
-                            className={`absolute top-11 left-3 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                            className={`absolute ${
+                              item.profiles?.is_founder ? 'top-11' : 'top-3'
+                            } left-3 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
                               itemStatus === 'Prodano'
                                 ? 'bg-red-600 text-white'
                                 : 'bg-amber-100 text-amber-900 border border-amber-300'
@@ -1735,33 +1764,47 @@ export default function App() {
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
-                {viewedUserProducts.map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => setSelectedProduct(item)}
-                    className="group bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] hover:shadow-md transition cursor-pointer"
-                  >
-                    <div className="relative aspect-[3/4] bg-[#F5F2EB] overflow-hidden">
-                      <img
-                        src={item.image_url}
-                        alt={item.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                      />
-                      {item.size && (
-                        <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/90 text-[11px] font-medium">
-                          Veličina: {item.size}
-                        </span>
-                      )}
-                    </div>
-                    <div className="p-3.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-base font-bold text-[#1C1917]">{item.price} KM</span>
-                        {item.brand && <span className="text-[11px] text-[#78716C] uppercase truncate">{item.brand}</span>}
+                {viewedUserProducts.map((item) => {
+                  const itemStatus = getItemStatus(item);
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => setSelectedProduct(item)}
+                      className="group bg-white rounded-2xl overflow-hidden border border-[#E7E2DA] hover:shadow-md transition cursor-pointer"
+                    >
+                      <div className="relative aspect-[3/4] bg-[#F5F2EB] overflow-hidden">
+                        <img
+                          src={item.image_url}
+                          alt={item.title}
+                          className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                        />
+                        {itemStatus !== 'Dostupno' && (
+                          <span
+                            className={`absolute top-3 left-3 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                              itemStatus === 'Prodano'
+                                ? 'bg-red-600 text-white'
+                                : 'bg-amber-100 text-amber-900 border border-amber-300'
+                            }`}
+                          >
+                            {itemStatus}
+                          </span>
+                        )}
+                        {item.size && (
+                          <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/90 text-[11px] font-medium">
+                            Veličina: {item.size}
+                          </span>
+                        )}
                       </div>
-                      <h4 className="text-sm font-medium text-[#292524] line-clamp-1 mt-1">{item.title}</h4>
+                      <div className="p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-base font-bold text-[#1C1917]">{item.price} KM</span>
+                          {item.brand && <span className="text-[11px] text-[#78716C] uppercase truncate">{item.brand}</span>}
+                        </div>
+                        <h4 className="text-sm font-medium text-[#292524] line-clamp-1 mt-1">{item.title}</h4>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2669,9 +2712,10 @@ export default function App() {
                       <p className="text-xs text-[#57534E] truncate">{item.title}</p>
                     </div>
                     <select
-                      value={getItemStatus(item.id)}
-                      onChange={(e) => setItemStatus(item.id, e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-[#E7E2DA] text-xs bg-[#FAF8F5]"
+                      value={getItemStatus(item)}
+                      disabled={savingStatusId === item.id}
+                      onChange={(e) => handleStatusChange(item.id, e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-[#E7E2DA] text-xs bg-[#FAF8F5] disabled:opacity-50"
                     >
                       {ITEM_STATUSES.map(st => (
                         <option key={st} value={st}>{st}</option>
@@ -2727,7 +2771,7 @@ export default function App() {
             <div className="relative">
               <MessageCircle className="w-4 h-4" />
               {session && receivedMessagesCount > 0 && (
-                <span className=" -top-1.5 -right-2.5 absolute min-w-[16px] h-[16px] px-1 rounded-full bg-[#8C6832] text-white text-[9px] font-semibold flex items-center justify-center">
+                <span className="-top-1.5 -right-2.5 absolute min-w-[16px] h-[16px] px-1 rounded-full bg-[#8C6832] text-white text-[9px] font-semibold flex items-center justify-center">
                   {receivedMessagesCount > 99 ? '99+' : receivedMessagesCount}
                 </span>
               )}
@@ -2794,9 +2838,9 @@ export default function App() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-2xl font-bold text-[#1C1917]">{selectedProduct.price} KM</span>
-                    {getItemStatus(selectedProduct.id) !== 'Dostupno' && (
+                    {getItemStatus(selectedProduct) !== 'Dostupno' && (
                       <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#EFE9E0] text-[#8C6832]">
-                        {getItemStatus(selectedProduct.id)}
+                        {getItemStatus(selectedProduct)}
                       </span>
                     )}
                   </div>
