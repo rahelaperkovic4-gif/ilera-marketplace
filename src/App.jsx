@@ -307,6 +307,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (publicProfiles.length === 0) return;
+    const profileById = new Map(publicProfiles.map(pr => [pr.id, pr]));
+    setProducts(prev =>
+      prev.map(item => ({
+        ...item,
+        profiles: item.profiles || profileById.get(item.seller_id) || null
+      }))
+    );
+  }, [publicProfiles]);
+
+  useEffect(() => {
     setModalImageIndex(0);
   }, [selectedProduct]);
 
@@ -397,11 +408,16 @@ export default function App() {
     setLoading(true);
     const { data, error } = await supabase
       .from('products')
-      .select('*, profiles(full_name, username, avatar_url, city, is_founder, founder_number)')
+      .select('*')
       .order('created_at', { ascending: false });
 
     if (!error && data) {
-      setProducts(data);
+      const profileById = new Map(publicProfiles.map(pr => [pr.id, pr]));
+      const hydrated = data.map(item => ({
+        ...item,
+        profiles: profileById.get(item.seller_id) || null
+      }));
+      setProducts(hydrated);
       const existingIds = new Set(data.map(p => p.id));
       setFavorites(prev => {
         const cleaned = prev.filter(id => existingIds.has(id));
