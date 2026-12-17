@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import {
   Search, Plus, Heart, User, LogOut, Camera, MapPin,
-  Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
+  Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight, ArrowUp,
   MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users,
   SlidersHorizontal, ArrowLeft, ChevronLeft, ChevronRight,
   Image as ImageIcon, Tag, Home, Columns2, Columns3, LayoutGrid
@@ -296,6 +296,7 @@ export default function App() {
   const [awardedFounders, setAwardedFounders] = useState(() => readAwardedFounders());
   const [loading, setLoading] = useState(true);
   const [gridSize, setGridSize] = useState(() => readLocalGridSize());
+  const [showScrollTop, setShowScrollTop] = useState(false);
 
   const [savingStatusId, setSavingStatusId] = useState(null);
   const [modalImageIndex, setModalImageIndex] = useState(0);
@@ -381,6 +382,19 @@ export default function App() {
   }, [gridSize]);
 
   useEffect(() => {
+    function handleScroll() {
+      setShowScrollTop(window.scrollY > 360);
+    }
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  function scrollToTop() {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  useEffect(() => {
     let active = true;
 
     async function initApp() {
@@ -391,7 +405,7 @@ export default function App() {
       const loadedProfiles = await fetchPublicProfiles();
       if (!active) return;
 
-      await fetchProducts(loadedProfiles);
+      await fetchProducts(loadedProfiles, initialSession);
       if (!active) return;
 
       if (initialSession) {
@@ -418,6 +432,7 @@ export default function App() {
         fetchProfile(nextSession.user.id);
         fetchMessages(nextSession.user.id);
         fetchFavoritesFromDb(nextSession.user.id);
+        syncFoundersWithDb(products, nextSession);
       } else {
         setProfile(null);
         setMessages([]);
@@ -499,6 +514,35 @@ export default function App() {
     }
   }
 
+  async function syncFoundersWithDb(productList, activeSession = session) {
+    const localExisting = readAwardedFounders();
+    let dbOrdered = [];
+
+    const { data: dbFounders, error } = await supabase
+      .from('founders')
+      .select('user_id, founder_number')
+      .order('founder_number', { ascending: true })
+      .limit(FOUNDER_MAX_COUNT);
+
+    if (!error && Array.isArray(dbFounders)) {
+      dbOrdered = dbFounders.map(row => row.user_id).filter(Boolean);
+    }
+
+    const baseOrdered = dbOrdered.length > 0 ? dbOrdered : localExisting;
+    const computed = computeFounderIds(productList, baseOrdered);
+
+    setAwardedFounders(computed);
+    writeAwardedFounders(computed);
+
+    const currentUserId = activeSession?.user?.id;
+    if (!error && currentUserId && computed.includes(currentUserId) && !dbOrdered.includes(currentUserId)) {
+      const rank = computed.indexOf(currentUserId) + 1;
+      await supabase
+        .from('founders')
+        .upsert({ user_id: currentUserId, founder_number: rank }, { onConflict: 'user_id' });
+    }
+  }
+
   async function fetchPublicProfiles() {
     const { data, error } = await supabase
       .from('profiles')
@@ -531,7 +575,7 @@ export default function App() {
     }
   }
 
-  async function fetchProducts(profilesOverride = null) {
+  async function fetchProducts(profilesOverride = null, activeSession = session) {
     setLoading(true);
     const { data, error } = await supabase
       .from('products')
@@ -549,9 +593,7 @@ export default function App() {
       }));
       setProducts(hydrated);
 
-      const updatedFounders = computeFounderIds(data, readAwardedFounders());
-      setAwardedFounders(updatedFounders);
-      writeAwardedFounders(updatedFounders);
+      await syncFoundersWithDb(data, activeSession);
 
       const existingIds = new Set(data.map(p => p.id));
       setFavorites(prev => {
@@ -823,7 +865,7 @@ export default function App() {
         return;
       }
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: 'https://theilera.vercel.app'
+        redirectTo: window.location.origin
       });
       if (error) {
         setAuthError('Nije moguće poslati link na ovaj e-mail. Provjeri jesi li ga ispravno upisala.');
@@ -2942,6 +2984,19 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* GUMB ZA POVRATAK NA VRH */}
+      {showScrollTop && (
+        <button
+          type="button"
+          onClick={scrollToTop}
+          aria-label="Vrati na vrh stranice"
+          title="Vrati na vrh"
+          className="fixed bottom-20 md:bottom-6 right-5 z-40 p-3 rounded-full bg-[#1C1917] text-white shadow-lg hover:bg-[#332E2A] transition"
+        >
+          <ArrowUp className="w-4 h-4" />
+        </button>
+      )}
 
       {/* MOBILE BOTTOM NAVIGATION */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#FAF8F5]/95 backdrop-blur border-t border-[#E7E2DA]">
