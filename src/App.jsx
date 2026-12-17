@@ -5,7 +5,7 @@ import {
   Sparkles, ShoppingBag, X, ShieldCheck, ArrowRight,
   MessageCircle, Send, Trash2, Award, AtSign, Edit3, Users,
   SlidersHorizontal, ArrowLeft, ChevronLeft, ChevronRight,
-  Image as ImageIcon, Tag, Home
+  Image as ImageIcon, Tag, Home, Columns2, Columns3, LayoutGrid
 } from 'lucide-react';
 
 const SUPABASE_URL = 'https://wzvzqvonkomizwjivhfb.supabase.co';
@@ -17,6 +17,11 @@ const CATEGORIES = ['Sve', 'Žene', 'Muškarci', 'Djeca', 'Obuća', 'Torbe i dod
 const CONDITIONS = ['Novo s etiketom', 'Novo bez etikete', 'Vrlo dobro', 'Dobro'];
 const ITEM_STATUSES = ['Dostupno', 'Rezervirano', 'Prodano'];
 const FOUNDER_MIN_LISTINGS = 3;
+const GRID_SIZE_OPTIONS = [
+  { value: 'compact', label: 'Malo' },
+  { value: 'medium', label: 'Srednje' },
+  { value: 'large', label: 'Veliko' }
+];
 const SORT_OPTIONS = [
   { value: 'newest', label: 'Najnovije' },
   { value: 'price_asc', label: 'Cijena: niža → viša' },
@@ -30,6 +35,7 @@ const QUICK_REPLIES = [
 const CHAT_IMAGE_PREFIX = '[SLIKA]';
 const CHAT_OFFER_PREFIX = '[PONUDA]';
 const LOCAL_FAVORITES_KEY = 'ilera_favorites_v1';
+const LOCAL_GRID_SIZE_KEY = 'ilera_grid_size_v1';
 
 function normalizeStatus(rawStatus) {
   if (!rawStatus) return 'Dostupno';
@@ -140,6 +146,24 @@ function writeLocalFavorites(ids) {
   }
 }
 
+function readLocalGridSize() {
+  try {
+    const raw = localStorage.getItem(LOCAL_GRID_SIZE_KEY);
+    if (raw === 'compact' || raw === 'medium' || raw === 'large') return raw;
+    return 'medium';
+  } catch {
+    return 'medium';
+  }
+}
+
+function writeLocalGridSize(sizeMode) {
+  try {
+    localStorage.setItem(LOCAL_GRID_SIZE_KEY, sizeMode);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function isImageMessage(content) {
   return typeof content === 'string' && content.startsWith(CHAT_IMAGE_PREFIX);
 }
@@ -222,6 +246,7 @@ export default function App() {
   const [products, setProducts] = useState([]);
   const [publicProfiles, setPublicProfiles] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [gridSize, setGridSize] = useState(() => readLocalGridSize());
 
   const [savingStatusId, setSavingStatusId] = useState(null);
   const [modalImageIndex, setModalImageIndex] = useState(0);
@@ -301,6 +326,10 @@ export default function App() {
   const [imageFiles, setImageFiles] = useState([]);
   const [imagePreviews, setImagePreviews] = useState([]);
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    writeLocalGridSize(gridSize);
+  }, [gridSize]);
 
   useEffect(() => {
     let active = true;
@@ -1146,6 +1175,31 @@ export default function App() {
       return 0;
     });
 
+  const gridConfig =
+    gridSize === 'compact'
+      ? {
+          gridClass: 'grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 sm:gap-3.5',
+          cardBodyClass: 'p-2.5',
+          priceClass: 'text-xs sm:text-sm font-bold text-[#1C1917]',
+          titleClass: 'text-[11px] sm:text-xs font-medium text-[#292524] line-clamp-1 mt-0.5',
+          showFooterMeta: false
+        }
+      : gridSize === 'large'
+      ? {
+          gridClass: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8',
+          cardBodyClass: 'p-5',
+          priceClass: 'text-lg sm:text-xl font-bold text-[#1C1917]',
+          titleClass: 'text-base font-serif font-medium text-[#292524] line-clamp-1 mt-1',
+          showFooterMeta: true
+        }
+      : {
+          gridClass: 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6',
+          cardBodyClass: 'p-3.5',
+          priceClass: 'text-base font-bold text-[#1C1917]',
+          titleClass: 'text-sm font-medium text-[#292524] line-clamp-1 mt-1',
+          showFooterMeta: true
+        };
+
   const myProducts = session ? products.filter(p => p.seller_id === session.user.id) : [];
   const myProfileIsFounder = session ? earnsFounderBadge(session.user.id, products) : false;
 
@@ -1612,17 +1666,47 @@ export default function App() {
               </section>
             )}
 
-            <div className="flex items-center justify-between mb-6">
-              <h2 className="text-xl font-serif font-medium">
-                {onlyFavorites
-                  ? 'Spašeni artikli'
-                  : normalizedQuery
-                  ? `Oglasi za "${searchQuery.trim()}"`
-                  : selectedCategory === 'Sve'
-                  ? 'Najnoviji oglasi'
-                  : selectedCategory}
-              </h2>
-              <span className="text-xs text-[#78716C]">{filteredProducts.length} artikala</span>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+              <div className="flex items-center gap-3">
+                <h2 className="text-xl font-serif font-medium">
+                  {onlyFavorites
+                    ? 'Spašeni artikli'
+                    : normalizedQuery
+                    ? `Oglasi za "${searchQuery.trim()}"`
+                    : selectedCategory === 'Sve'
+                    ? 'Najnoviji oglasi'
+                    : selectedCategory}
+                </h2>
+                <span className="text-xs text-[#78716C]">{filteredProducts.length} artikala</span>
+              </div>
+
+              {/* ZARA-STYLE VIEW SWITCHER: MALO / SREDNJE / VELIKO */}
+              <div
+                className="inline-flex items-center rounded-full bg-white border border-[#E7E2DA] p-0.5"
+                role="group"
+                aria-label="Veličina prikaza artikala"
+              >
+                {GRID_SIZE_OPTIONS.map((opt) => {
+                  const active = gridSize === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setGridSize(opt.value)}
+                      className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium transition ${
+                        active
+                          ? 'bg-[#1C1917] text-white'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                      }`}
+                    >
+                      {opt.value === 'compact' && <LayoutGrid className="w-3 h-3" />}
+                      {opt.value === 'medium' && <Columns3 className="w-3 h-3" />}
+                      {opt.value === 'large' && <Columns2 className="w-3 h-3" />}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {loading ? (
@@ -1662,7 +1746,7 @@ export default function App() {
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
+              <div className={`grid ${gridConfig.gridClass}`}>
                 {filteredProducts.map((item) => {
                   const itemStatus = getItemStatus(item);
                   const showFounder = earnsFounderBadge(item.seller_id, products);
@@ -1681,7 +1765,7 @@ export default function App() {
                           alt={item.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                         />
-                        {showFounder && (
+                        {showFounder && gridSize !== 'compact' && (
                           <div className="absolute top-3 left-3">
                             <FounderBadge founderNumber={item.profiles?.founder_number} compact />
                           </div>
@@ -1689,8 +1773,8 @@ export default function App() {
                         {itemStatus !== 'Dostupno' && (
                           <span
                             className={`absolute ${
-                              showFounder ? 'top-11' : 'top-3'
-                            } left-3 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                              showFounder && gridSize !== 'compact' ? 'top-11' : 'top-2.5'
+                            } left-2.5 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                               itemStatus === 'Prodano'
                                 ? 'bg-red-600 text-white'
                                 : 'bg-amber-100 text-amber-900 border border-amber-300'
@@ -1701,55 +1785,61 @@ export default function App() {
                         )}
                         <button
                           onClick={(e) => { e.stopPropagation(); toggleFavorite(item.id); }}
-                          className="absolute top-3 right-3 p-2 rounded-full bg-white/90 backdrop-blur text-[#1C1917] hover:scale-110 transition"
+                          className={`absolute ${
+                            gridSize === 'compact' ? 'top-2 right-2 p-1.5' : 'top-3 right-3 p-2'
+                          } rounded-full bg-white/90 backdrop-blur text-[#1C1917] hover:scale-110 transition`}
                         >
-                          <Heart className={`w-4 h-4 ${favorites.includes(item.id) ? 'fill-red-500 text-red-500' : ''}`} />
+                          <Heart className={`${gridSize === 'compact' ? 'w-3.5 h-3.5' : 'w-4 h-4'} ${favorites.includes(item.id) ? 'fill-red-500 text-red-500' : ''}`} />
                         </button>
-                        {allImgs.length > 1 && (
+                        {allImgs.length > 1 && gridSize !== 'compact' && (
                           <span className="absolute bottom-3 right-3 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-medium">
                             {allImgs.length} slike
                           </span>
                         )}
-                        {item.size && (
+                        {item.size && gridSize !== 'compact' && (
                           <span className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/90 text-[11px] font-medium">
                             Veličina: {item.size}
                           </span>
                         )}
                       </div>
-                      <div className="p-3.5 flex-1 flex flex-col justify-between">
+                      <div className={`${gridConfig.cardBodyClass} flex-1 flex flex-col justify-between`}>
                         <div onClick={() => setSelectedProduct(item)} className="cursor-pointer">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-base font-bold text-[#1C1917]">{item.price} KM</span>
-                            {item.brand && <span className="text-[11px] text-[#78716C] uppercase truncate">{item.brand}</span>}
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className={gridConfig.priceClass}>{item.price} KM</span>
+                            {item.brand && gridSize !== 'compact' && (
+                              <span className="text-[11px] text-[#78716C] uppercase truncate">{item.brand}</span>
+                            )}
                           </div>
-                          <h3 className="text-sm font-medium text-[#292524] line-clamp-1 mt-1">{item.title}</h3>
+                          <h3 className={gridConfig.titleClass}>{item.title}</h3>
                         </div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#78716C] mt-3 pt-2.5 border-t border-[#F5F2EB]">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openPublicProfile({
-                                id: item.seller_id,
-                                full_name: item.profiles?.full_name,
-                                username: item.profiles?.username,
-                                avatar_url: item.profiles?.avatar_url,
-                                city: item.profiles?.city || item.city,
-                                founder_number: item.profiles?.founder_number
-                              })
-                            }
-                            className="flex items-center gap-1.5 min-w-0 text-left hover:text-[#1C1917] transition"
-                          >
-                            <Avatar
-                              url={item.profiles?.avatar_url}
-                              name={item.profiles?.username || item.profiles?.full_name}
-                              size="sm"
-                            />
-                            <span className="truncate font-medium text-[#57534E]">
-                              {item.profiles?.username ? `@${item.profiles.username}` : item.profiles?.full_name || 'Član'}
-                            </span>
-                          </button>
-                          <span className="shrink-0">{item.city || 'BiH'}</span>
-                        </div>
+                        {gridConfig.showFooterMeta && (
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#78716C] mt-3 pt-2.5 border-t border-[#F5F2EB]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openPublicProfile({
+                                  id: item.seller_id,
+                                  full_name: item.profiles?.full_name,
+                                  username: item.profiles?.username,
+                                  avatar_url: item.profiles?.avatar_url,
+                                  city: item.profiles?.city || item.city,
+                                  founder_number: item.profiles?.founder_number
+                                })
+                              }
+                              className="flex items-center gap-1.5 min-w-0 text-left hover:text-[#1C1917] transition"
+                            >
+                              <Avatar
+                                url={item.profiles?.avatar_url}
+                                name={item.profiles?.username || item.profiles?.full_name}
+                                size="sm"
+                              />
+                              <span className="truncate font-medium text-[#57534E]">
+                                {item.profiles?.username ? `@${item.profiles.username}` : item.profiles?.full_name || 'Član'}
+                              </span>
+                            </button>
+                            <span className="shrink-0">{item.city || 'BiH'}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
