@@ -16,6 +16,7 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const CATEGORIES = ['Sve', 'Žene', 'Muškarci', 'Djeca', 'Obuća', 'Torbe i dodaci', 'Dom i ostalo'];
 const CONDITIONS = ['Novo s etiketom', 'Novo bez etikete', 'Vrlo dobro', 'Dobro'];
 const ITEM_STATUSES = ['Dostupno', 'Rezervirano', 'Prodano'];
+const FOUNDER_MIN_LISTINGS = 3;
 const SORT_OPTIONS = [
   { value: 'newest', label: 'Najnovije' },
   { value: 'price_asc', label: 'Cijena: niža → viša' },
@@ -51,6 +52,15 @@ function normalizeExtraImages(rawExtra) {
     }
   }
   return [];
+}
+
+function countUserListings(userId, productList) {
+  if (!userId || !Array.isArray(productList)) return 0;
+  return productList.filter(item => item.seller_id === userId).length;
+}
+
+function earnsFounderBadge(userId, productList) {
+  return countUserListings(userId, productList) >= FOUNDER_MIN_LISTINGS;
 }
 
 async function compressImageFile(file, { maxDimension = 1400, quality = 0.82 } = {}) {
@@ -159,7 +169,7 @@ function FounderBadge({ founderNumber, compact = false }) {
       className={`inline-flex items-center gap-1 rounded-full font-medium bg-gradient-to-r from-[#F9F3E6] to-[#F1E4C8] text-[#8C6832] border border-[#C9A45C] shadow-xs ${
         compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-xs'
       }`}
-      title="Jedan od prvih 50 prodavača na ILERA platformi"
+      title="Jedan od prvih 50 prodavača na ILERA platformi (3+ objavljena artikla)"
     >
       <Award className={compact ? 'w-3 h-3 text-[#B68B40]' : 'w-3.5 h-3.5 text-[#B68B40]'} />
       <span>Osnivač{founderNumber ? ` #${founderNumber}` : ''}</span>
@@ -211,7 +221,6 @@ export default function App() {
   const [profile, setProfile] = useState(null);
   const [products, setProducts] = useState([]);
   const [publicProfiles, setPublicProfiles] = useState([]);
-  const [profilesLoaded, setProfilesLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [savingStatusId, setSavingStatusId] = useState(null);
@@ -377,7 +386,7 @@ export default function App() {
       const pattern = `%${trimmed}%`;
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, full_name, username, avatar_url, city, is_founder, founder_number')
+        .select('id, full_name, username, avatar_url, city, founder_number')
         .or(`full_name.ilike.${pattern},username.ilike.${pattern},city.ilike.${pattern}`)
         .limit(12);
 
@@ -415,11 +424,10 @@ export default function App() {
   async function fetchPublicProfiles() {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, full_name, username, avatar_url, city, is_founder, founder_number');
+      .select('id, full_name, username, avatar_url, city, founder_number');
 
     const list = !error && Array.isArray(data) ? data : [];
     setPublicProfiles(list);
-    setProfilesLoaded(true);
 
     if (list.length > 0) {
       const profileById = new Map(list.map(pr => [pr.id, pr]));
@@ -521,12 +529,6 @@ export default function App() {
   function getItemStatus(product) {
     if (!product) return 'Dostupno';
     return normalizeStatus(product.status);
-  }
-
-  function isSellerFounder(product) {
-    if (!profilesLoaded || !product) return false;
-    const matchedProfile = publicProfiles.find(p => p.id === product.seller_id) || product.profiles;
-    return Boolean(matchedProfile?.is_founder);
   }
 
   async function handleStatusChange(productId, nextStatus) {
@@ -1145,10 +1147,12 @@ export default function App() {
     });
 
   const myProducts = session ? products.filter(p => p.seller_id === session.user.id) : [];
+  const myProfileIsFounder = session ? earnsFounderBadge(session.user.id, products) : false;
 
   const viewedUserProducts = viewedUser
     ? products.filter(p => p.seller_id === viewedUser.id)
     : [];
+  const viewedUserIsFounder = viewedUser ? earnsFounderBadge(viewedUser.id, products) : false;
 
   const receivedMessagesCount = session
     ? messages.filter(m => m.receiver_id === session.user.id).length
@@ -1555,7 +1559,8 @@ export default function App() {
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {searchedUsers.map((u) => {
-                      const userProductsCount = products.filter(p => p.seller_id === u.id).length;
+                      const userProductsCount = countUserListings(u.id, products);
+                      const showUserFounder = earnsFounderBadge(u.id, products);
                       const isMe = session?.user?.id === u.id;
                       return (
                         <div
@@ -1577,7 +1582,7 @@ export default function App() {
                                 <p className="text-sm font-semibold text-[#1C1917] truncate">
                                   {u.full_name || (u.username ? `@${u.username}` : 'ILERA član')}
                                 </p>
-                                {Boolean(u.is_founder) && <FounderBadge founderNumber={u.founder_number} compact />}
+                                {showUserFounder && <FounderBadge founderNumber={u.founder_number} compact />}
                               </div>
                               {u.username && (
                                 <p className="text-xs font-medium text-[#8C6D46] truncate">@{u.username}</p>
@@ -1660,7 +1665,7 @@ export default function App() {
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
                 {filteredProducts.map((item) => {
                   const itemStatus = getItemStatus(item);
-                  const showFounder = isSellerFounder(item);
+                  const showFounder = earnsFounderBadge(item.seller_id, products);
                   const allImgs = getProductImages(item);
                   return (
                     <div
@@ -1678,7 +1683,7 @@ export default function App() {
                         />
                         {showFounder && (
                           <div className="absolute top-3 left-3">
-                            <FounderBadge compact />
+                            <FounderBadge founderNumber={item.profiles?.founder_number} compact />
                           </div>
                         )}
                         {itemStatus !== 'Dostupno' && (
@@ -1729,7 +1734,6 @@ export default function App() {
                                 username: item.profiles?.username,
                                 avatar_url: item.profiles?.avatar_url,
                                 city: item.profiles?.city || item.city,
-                                is_founder: item.profiles?.is_founder,
                                 founder_number: item.profiles?.founder_number
                               })
                             }
@@ -1779,7 +1783,7 @@ export default function App() {
                     <h2 className="text-2xl font-serif font-medium">
                       {viewedUser.full_name || (viewedUser.username ? `@${viewedUser.username}` : 'ILERA član')}
                     </h2>
-                    {Boolean(viewedUser.is_founder) && <FounderBadge founderNumber={viewedUser.founder_number} />}
+                    {viewedUserIsFounder && <FounderBadge founderNumber={viewedUser.founder_number} />}
                   </div>
                   {viewedUser.username && (
                     <p className="text-sm font-medium text-[#8C6D46] mt-0.5">@{viewedUser.username}</p>
@@ -2460,7 +2464,7 @@ export default function App() {
                         <h2 className="text-2xl font-serif font-medium">
                           {profile?.full_name || session.user.email}
                         </h2>
-                        {Boolean(profile?.is_founder) && <FounderBadge founderNumber={profile.founder_number} />}
+                        {myProfileIsFounder && <FounderBadge founderNumber={profile?.founder_number} />}
                       </div>
                       {profile?.username && (
                         <p className="text-sm font-medium text-[#8C6D46] mt-0.5">@{profile.username}</p>
@@ -2469,16 +2473,16 @@ export default function App() {
                         <MapPin className="w-3.5 h-3.5" />
                         <span>{profile?.city || 'Bosna i Hercegovina'}</span>
                       </p>
-                      {!profile?.is_founder && (
+                      {!myProfileIsFounder && (
                         <div className="mt-3 bg-[#F9F3E6] border border-[#E5D3AD] rounded-xl px-3.5 py-2 max-w-md">
                           <div className="flex items-center justify-between text-xs text-[#8C6832] mb-1.5">
                             <span>Napredak do zlatnog bedža osnivača</span>
-                            <strong>{Math.min(myProducts.length, 3)}/3</strong>
+                            <strong>{Math.min(myProducts.length, FOUNDER_MIN_LISTINGS)}/{FOUNDER_MIN_LISTINGS}</strong>
                           </div>
                           <div className="w-full h-2 rounded-full bg-[#EFE2C6] overflow-hidden">
                             <div
                               className="h-full bg-[#B68B40] transition-all"
-                              style={{ width: `${Math.min((myProducts.length / 3) * 100, 100)}%` }}
+                              style={{ width: `${Math.min((myProducts.length / FOUNDER_MIN_LISTINGS) * 100, 100)}%` }}
                             />
                           </div>
                         </div>
@@ -2919,7 +2923,6 @@ export default function App() {
                       username: selectedProduct.profiles?.username,
                       avatar_url: selectedProduct.profiles?.avatar_url,
                       city: selectedProduct.profiles?.city || selectedProduct.city,
-                      is_founder: selectedProduct.profiles?.is_founder,
                       founder_number: selectedProduct.profiles?.founder_number
                     })
                   }
@@ -2937,7 +2940,7 @@ export default function App() {
                           ? `@${selectedProduct.profiles.username}`
                           : selectedProduct.profiles?.full_name || 'ILERA član'}
                       </strong>
-                      {isSellerFounder(selectedProduct) && (
+                      {earnsFounderBadge(selectedProduct.seller_id, products) && (
                         <FounderBadge founderNumber={selectedProduct.profiles?.founder_number} compact />
                       )}
                     </div>
