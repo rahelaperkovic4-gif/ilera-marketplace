@@ -38,6 +38,24 @@ const CHAT_OFFER_PREFIX = '[PONUDA]';
 const LOCAL_FAVORITES_KEY = 'ilera_favorites_v1';
 const LOCAL_GRID_SIZE_KEY = 'ilera_grid_size_v1';
 const LOCAL_FOUNDERS_KEY = 'ilera_awarded_founders_v1';
+const LOCAL_READ_CHATS_KEY = 'ilera_read_chats_v1';
+
+function readLocalReadChats() {
+  try {
+    const raw = localStorage.getItem(LOCAL_READ_CHATS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalReadChats(mapObj) {
+  try {
+    localStorage.setItem(LOCAL_READ_CHATS_KEY, JSON.stringify(mapObj));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function normalizeStatus(rawStatus) {
   if (!rawStatus) return 'Dostupno';
@@ -322,6 +340,7 @@ export default function App() {
   const [favorites, setFavorites] = useState(() => readLocalFavorites());
 
   const [messages, setMessages] = useState([]);
+  const [readChats, setReadChats] = useState(() => readLocalReadChats());
   const [activeChat, setActiveChat] = useState(null);
   const [newMessage, setNewMessage] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
@@ -630,6 +649,16 @@ export default function App() {
       });
       setMessages(sorted);
     }
+  }
+
+  function markChatAsRead(productId, otherUserId) {
+    if (!otherUserId) return;
+    const key = `${productId}_${otherUserId}`;
+    setReadChats(prev => {
+      const next = { ...prev, [key]: new Date().toISOString() };
+      writeLocalReadChats(next);
+      return next;
+    });
   }
 
   function cleanUsername(val) {
@@ -1073,6 +1102,7 @@ export default function App() {
         : targetUser.full_name || 'ILERA član',
       otherUserAvatar: targetUser.avatar_url || null
     });
+    markChatAsRead(fallbackProduct.id, targetUser.id);
     setShowOfferBox(false);
     setOfferPrice(fallbackProduct.price ? String(fallbackProduct.price) : '');
     setSelectedProduct(null);
@@ -1134,6 +1164,7 @@ export default function App() {
       setMessages(prev => [...prev, inserted]);
     }
     await fetchMessages(session.user.id);
+    markChatAsRead(activeChat.product?.id, activeChat.otherUserId);
     return true;
   }
 
@@ -1319,7 +1350,14 @@ export default function App() {
   const viewedUserFounderRank = viewedUser ? getFounderRank(viewedUser.id, viewedUser) : null;
 
   const receivedMessagesCount = session
-    ? messages.filter(m => m.receiver_id === session.user.id).length
+    ? messages.filter(m => {
+        if (m.receiver_id !== session.user.id) return false;
+        const productKey = m.product_id ? m.product_id : `user-${m.sender_id}`;
+        const key = `${productKey}_${m.sender_id}`;
+        const lastReadAt = readChats[key];
+        if (!lastReadAt) return true;
+        return new Date(m.created_at) > new Date(lastReadAt);
+      }).length
     : 0;
 
   const conversations = [];
@@ -2087,6 +2125,7 @@ export default function App() {
                       key={conv.key}
                       onClick={() => {
                         setActiveChat(conv);
+                        markChatAsRead(conv.product?.id, conv.otherUserId);
                         setShowOfferBox(false);
                         setOfferPrice(conv.product?.price ? String(conv.product.price) : '');
                       }}
